@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+
+# unkernel presents the arm64 Linux syscall ABI to user mode
+# (arch/arm64/kernel/Makefile.syscalls; arm64's syscall_64.tbl is
+# scripts/syscall.tbl).
+syscall_abis_64 += renameat rlimit memfd_secret
