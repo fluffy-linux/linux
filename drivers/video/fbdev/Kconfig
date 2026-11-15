@@ -1675,6 +1675,16 @@ config FB_VIRTUAL
 
 	  If unsure, say N.
 
+config FB_KWFB
+	bool "unkernel host display"
+	depends on FB=y && WASM
+	select FB_SYSMEM_FOPS
+	help
+	  Framebuffer (/dev/fb0) whose pixels the JavaScript host of a
+	  unkernel instance reads out of kernel memory (js/core/display.ts).
+	  It is registered only when the host has a display, and its memory
+	  is allocated only while the device is open.
+
 config XEN_FBDEV_FRONTEND
 	tristate "Xen virtual frame buffer support"
 	depends on FB && XEN
