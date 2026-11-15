@@ -27,7 +27,7 @@ static inline void add_latent_entropy(void)
 #endif
 }
 
-#if IS_ENABLED(CONFIG_VMGENID)
+#if IS_ENABLED(CONFIG_VMGENID) || IS_ENABLED(CONFIG_KW_PARK)
 void add_vmfork_randomness(const void *unique_vm_id, size_t len);
 int register_random_vmfork_notifier(struct notifier_block *nb);
 int unregister_random_vmfork_notifier(struct notifier_block *nb);

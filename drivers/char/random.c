@@ -967,7 +967,8 @@ void __init add_bootloader_randomness(const void *buf, size_t len)
 		credit_init_bits(len * 8);
 }
 
-#if IS_ENABLED(CONFIG_VMGENID)
+/* arch/wasm (CONFIG_KW_PARK) calls it when it resumes from a snapshot. */
+#if IS_ENABLED(CONFIG_VMGENID) || IS_ENABLED(CONFIG_KW_PARK)
 static BLOCKING_NOTIFIER_HEAD(vmfork_chain);
 
 /*
