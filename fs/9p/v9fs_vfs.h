@@ -88,6 +88,15 @@ static inline void v9fs_invalidate_inode_attr(struct inode *inode)
 	v9inode->cache_validity |= V9FS_INO_INVALID_ATTR;
 }
 
+/* metatimeout: the cached attributes are older than the session trusts them. */
+static inline bool v9fs_attr_expired(struct inode *inode)
+{
+	struct v9fs_session_info *v9ses = v9fs_inode2v9ses(inode);
+
+	return v9ses->meta_timeout_ms &&
+	       time_after_eq64(get_jiffies_64(), V9FS_I(inode)->attr_expire);
+}
+
 int v9fs_open_to_dotl_flags(int flags);
 
 #endif

@@ -116,6 +116,8 @@ enum p9_cache_bits {
  * @clnt: reference to 9P network client instantiated for this session
  * @slist: reference to list of registered 9p sessions
  * @ndentry_timeout_ms: Negative dentry caching retention time
+ * @meta_timeout_ms: how long cached dentries and attributes are trusted
+ *		     before they are revalidated (metatimeout; 0: no limit)
  *
  * This structure holds state for each session instance established during
  * a sys_mount() .
@@ -132,6 +134,7 @@ struct v9fs_session_info {
 	unsigned int afid;
 	unsigned int cache;
 	unsigned int ndentry_timeout_ms;
+	unsigned int meta_timeout_ms;
 #ifdef CONFIG_9P_FSCACHE
 	char *cachetag;
 	struct fscache_volume *fscache;
@@ -159,6 +162,7 @@ struct v9fs_inode {
 	struct netfs_inode netfs; /* Netfslib context and vfs inode */
 	struct p9_qid qid;
 	unsigned int cache_validity;
+	u64 attr_expire;	/* jiffies64: attributes refreshed until (metatimeout) */
 	struct mutex v_mutex;
 };
 

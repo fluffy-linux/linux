@@ -447,6 +447,17 @@ v9fs_vfs_getattr_dotl(const struct mnt_idmap *idmap,
 	p9_debug(P9_DEBUG_VFS, "dentry: %p\n", dentry);
 	v9ses = v9fs_dentry2v9ses(dentry);
 	if (v9ses->cache & (CACHE_META|CACHE_LOOSE)) {
+		if (v9fs_attr_expired(inode)) {
+			int retval;
+
+			fid = v9fs_fid_lookup(dentry);
+			if (IS_ERR(fid))
+				return PTR_ERR(fid);
+			retval = v9fs_refresh_inode_dotl(fid, inode);
+			p9_fid_put(fid);
+			if (retval)
+				return retval;
+		}
 		generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
 		return 0;
 	} else if (v9ses->cache) {
@@ -702,6 +713,8 @@ v9fs_stat2inode_dotl(struct p9_stat_dotl *stat, struct inode *inode,
 	 * because the inode structure does not have fields for them.
 	 */
 	v9inode->cache_validity &= ~V9FS_INO_INVALID_ATTR;
+	v9inode->attr_expire = get_jiffies_64() +
+		msecs_to_jiffies(v9fs_inode2v9ses(inode)->meta_timeout_ms);
 }
 
 static int
@@ -955,19 +968,32 @@ v9fs_vfs_get_link_dotl(struct dentry *dentry,
 
 int v9fs_refresh_inode_dotl(struct p9_fid *fid, struct inode *inode)
 {
+	struct v9fs_inode *v9inode = V9FS_I(inode);
+	struct timespec64 mtime = inode_get_mtime(inode);
 	struct p9_stat_dotl *st;
 	struct v9fs_session_info *v9ses;
 	unsigned int flags;
+	bool changed;
 
 	v9ses = v9fs_inode2v9ses(inode);
 	st = p9_client_getattr_dotl(fid, P9_STATS_ALL);
 	if (IS_ERR(st))
 		return PTR_ERR(st);
 	/*
-	 * Don't update inode if the file type is different
+	 * Don't update inode if the file type is different, or with
+	 * metatimeout if the name now holds another file: the attributes
+	 * stay invalid, so lookup revalidation drops the dentry.
 	 */
-	if (inode_wrong_type(inode, st->st_mode))
+	if (inode_wrong_type(inode, st->st_mode) ||
+	    (v9ses->meta_timeout_ms && st->qid.path != v9inode->qid.path))
 		goto out;
+
+	/* metatimeout: cached data (file pages, a link's target) of a file that changed goes. */
+	changed = v9ses->meta_timeout_ms && !S_ISDIR(inode->i_mode) &&
+		  (st->qid.version != v9inode->qid.version ||
+		   st->st_size != i_size_read(inode) ||
+		   st->st_mtime_sec != mtime.tv_sec ||
+		   st->st_mtime_nsec != mtime.tv_nsec);
 
 	/*
 	 * We don't want to refresh inode->i_size,
@@ -976,6 +1002,10 @@ int v9fs_refresh_inode_dotl(struct p9_fid *fid, struct inode *inode)
 	flags = (v9ses->cache & CACHE_LOOSE) ?
 		V9FS_STAT2INODE_KEEP_ISIZE : 0;
 	v9fs_stat2inode_dotl(st, inode, flags);
+	if (changed) {
+		v9inode->qid.version = st->qid.version;
+		invalidate_inode_pages2(inode->i_mapping);
+	}
 out:
 	kfree(st);
 	return 0;

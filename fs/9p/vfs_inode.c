@@ -232,6 +232,7 @@ struct inode *v9fs_alloc_inode(struct super_block *sb)
 	if (!v9inode)
 		return NULL;
 	v9inode->cache_validity = 0;
+	v9inode->attr_expire = 0;
 	mutex_init(&v9inode->v_mutex);
 	return &v9inode->netfs.inode;
 }

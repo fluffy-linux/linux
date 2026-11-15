@@ -85,10 +85,20 @@ static int v9fs_get_tree(struct fs_context *fc)
 	struct inode *inode = NULL;
 	struct dentry *root = NULL;
 	struct v9fs_session_info *v9ses = NULL;
+	struct v9fs_context *ctx = fc->fs_private;
 	struct p9_fid *fid;
 	int retval = 0;
 
 	p9_debug(P9_DEBUG_VFS, "\n");
+
+	/*
+	 * metatimeout's refresh rewrites the inode from the server without
+	 * writing back dirty pages first, so with a write-back cache it could
+	 * truncate writes still pending in the page cache.
+	 */
+	if (ctx->session_opts.meta_timeout_ms &&
+	    (ctx->session_opts.cache & CACHE_WRITEBACK))
+		return invalfc(fc, "metatimeout needs a cache mode without write-back");
 
 	v9ses = kzalloc_obj(struct v9fs_session_info);
 	if (!v9ses)

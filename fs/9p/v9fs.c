@@ -43,7 +43,7 @@ enum {
 	 * source if we rejected it as EINVAL */
 	Opt_source,
 	/* Options that take integer arguments */
-	Opt_debug, Opt_dfltuid, Opt_dfltgid, Opt_afid, Opt_negtimeout,
+	Opt_debug, Opt_dfltuid, Opt_dfltgid, Opt_afid, Opt_negtimeout, Opt_metatimeout,
 	/* String options */
 	Opt_uname, Opt_remotename, Opt_cache, Opt_cachetag,
 	/* Options that take no arguments */
@@ -98,6 +98,7 @@ const struct fs_parameter_spec v9fs_param_spec[] = {
 	fsparam_flag	("posixacl",	Opt_posixacl),
 	fsparam_u32	("locktimeout",	Opt_locktimeout),
 	fsparam_s32	("negtimeout",	Opt_negtimeout),
+	fsparam_u32	("metatimeout",	Opt_metatimeout),
 
 	/* client options */
 	fsparam_u32	("msize",	Opt_msize),
@@ -167,6 +168,8 @@ int v9fs_show_options(struct seq_file *m, struct dentry *root)
 	if (v9ses->flags & V9FS_NDENTRY_TIMEOUT_SET)
 		seq_printf(m, ",negtimeout=%d",
 			   (int)v9ses->ndentry_timeout_ms);
+	if (v9ses->meta_timeout_ms)
+		seq_printf(m, ",metatimeout=%u", v9ses->meta_timeout_ms);
 	if (strcmp(v9ses->uname, V9FS_DEFUSER) != 0)
 		seq_printf(m, ",uname=%s", v9ses->uname);
 	if (strcmp(v9ses->aname, V9FS_DEFANAME) != 0)
@@ -355,6 +358,10 @@ int v9fs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		}
 		break;
 
+	case Opt_metatimeout:
+		session_opts->meta_timeout_ms = result.uint_32;
+		break;
+
 	/* Options for client */
 	case Opt_msize:
 		if (result.uint_32 < 4096) {
@@ -445,6 +452,18 @@ static void v9fs_apply_options(struct v9fs_session_info *v9ses,
 	v9ses->uid = ctx->session_opts.uid;
 	v9ses->session_lock_timeout = ctx->session_opts.session_lock_timeout;
 	v9ses->ndentry_timeout_ms = ctx->session_opts.ndentry_timeout_ms;
+	v9ses->meta_timeout_ms = ctx->session_opts.meta_timeout_ms;
+
+	/*
+	 * metatimeout: cache dentries and attributes (CACHE_META), but trust
+	 * them, and negative dentries unless negtimeout says otherwise, only
+	 * for that long; then the next use revalidates with one getattr.
+	 */
+	if (v9ses->meta_timeout_ms) {
+		v9ses->cache |= CACHE_META;
+		if (!(v9ses->flags & V9FS_NDENTRY_TIMEOUT_SET))
+			v9ses->ndentry_timeout_ms = v9ses->meta_timeout_ms;
+	}
 
 	/* If negative dentry timeout has not been overridden set default for
 	 * cache=loose
