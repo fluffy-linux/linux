@@ -38,6 +38,19 @@ config VSOCKETS_LOOPBACK
 	  To compile this driver as a module, choose M here: the module
 	  will be called vsock_loopback. If unsure, say N.
 
+config KWVSOCK
+	tristate "unkernel host transport for Virtual Sockets"
+	depends on VSOCKETS && WASM
+	select VIRTIO_VSOCKETS_COMMON
+	help
+	  This module implements a transport for Virtual Sockets to the
+	  JavaScript host of a unkernel instance (guest CID 3, host CID 2),
+	  using vmw_vsock_virtio_transport_common. Without a host device
+	  no transport is registered.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called kwvsock. If unsure, say N.
+
 config VMWARE_VMCI_VSOCKETS
 	tristate "VMware VMCI transport for Virtual Sockets"
 	depends on VSOCKETS && VMWARE_VMCI
