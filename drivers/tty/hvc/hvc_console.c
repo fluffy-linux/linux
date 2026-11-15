@@ -15,6 +15,7 @@
 #include <linux/kbd_kern.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/list.h>
 #include <linux/major.h>
 #include <linux/atomic.h>
@@ -794,6 +795,7 @@ static int khvcd(void *unused)
 
 	set_freezable();
 	do {
+		kw_park_point(khvcd, unused);
 		poll_mask = 0;
 		hvc_kicked = 0;
 		try_to_freeze();

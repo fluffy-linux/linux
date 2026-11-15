@@ -30,6 +30,7 @@
 #include <linux/freezer.h>
 #include <linux/pagemap.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/poison.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -157,10 +158,11 @@ static void commit_timeout(struct timer_list *t)
  *    known as checkpointing, and this thread is responsible for that job.
  */
 
+static int kjournald2_loop(void *arg);
+
 static int kjournald2(void *arg)
 {
 	journal_t *journal = arg;
-	transaction_t *transaction;
 
 	/*
 	 * Set up an interval timer which can be used to trigger a commit wakeup
@@ -182,14 +184,29 @@ static int kjournald2(void *arg)
 	 */
 	memalloc_nofs_save();
 
-	/*
-	 * And now, wait forever for commit wakeup events.
-	 */
+	return kjournald2_loop(journal);
+}
+
+/*
+ * Wait forever for commit wakeup events. The thread also resumes here
+ * after parking (kw_park.h), past its setup.
+ */
+static int kjournald2_loop(void *arg)
+{
+	journal_t *journal = arg;
+	transaction_t *transaction;
+
 	write_lock(&journal->j_state_lock);
 
 loop:
 	if (journal->j_flags & JBD2_UNMOUNT)
 		goto end_loop;
+
+	if (kw_park_pending()) {
+		write_unlock(&journal->j_state_lock);
+		kw_park_point(kjournald2_loop, journal);
+		write_lock(&journal->j_state_lock);
+	}
 
 	jbd2_debug(1, "commit_sequence=%u, commit_request=%u\n",
 		journal->j_commit_sequence, journal->j_commit_request);

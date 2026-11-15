@@ -14,6 +14,7 @@
 #include <linux/sched/mm.h>
 #include <linux/sched/task.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/completion.h>
 #include <linux/err.h>
 #include <linux/cgroup.h>
@@ -783,6 +784,8 @@ int kthread_stop_put(struct task_struct *k)
 }
 EXPORT_SYMBOL(kthread_stop_put);
 
+static int kthreadd_loop(void *unused);
+
 int kthreadd(void *unused)
 {
 	static const char comm[TASK_COMM_LEN] = "kthreadd";
@@ -798,7 +801,14 @@ int kthreadd(void *unused)
 
 	kthread_affine_node();
 
+	return kthreadd_loop(NULL);
+}
+
+/* kthreadd's loop; it also resumes here after parking (kw_park.h). */
+static int kthreadd_loop(void *unused)
+{
 	for (;;) {
+		kw_park_point(kthreadd_loop, NULL);
 		set_current_state(TASK_INTERRUPTIBLE);
 		if (list_empty(&kthread_create_list))
 			schedule();
@@ -996,6 +1006,7 @@ int kthread_worker_fn(void *worker_ptr)
 		set_freezable();
 
 repeat:
+	kw_park_point(kthread_worker_fn, worker_ptr);
 	set_current_state(TASK_INTERRUPTIBLE);	/* mb paired w/ kthread_stop */
 
 	if (kthread_should_stop()) {

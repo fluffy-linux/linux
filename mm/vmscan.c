@@ -37,6 +37,7 @@
 #include <linux/notifier.h>
 #include <linux/delay.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/freezer.h>
 #include <linux/memcontrol.h>
 #include <linux/migrate.h>
@@ -7646,10 +7647,10 @@ static void kswapd_try_to_sleep(pg_data_t *pgdat, int alloc_order, int reclaim_o
  * If there are applications that are active memory-allocators
  * (most normal use), this basically shouldn't matter.
  */
+static int kswapd_loop(void *p);
+
 static int kswapd(void *p)
 {
-	unsigned int alloc_order, reclaim_order;
-	unsigned int highest_zoneidx = MAX_NR_ZONES - 1;
 	pg_data_t *pgdat = (pg_data_t *)p;
 	struct task_struct *tsk = current;
 
@@ -7671,9 +7672,21 @@ static int kswapd(void *p)
 	WRITE_ONCE(pgdat->kswapd_order, 0);
 	WRITE_ONCE(pgdat->kswapd_highest_zoneidx, MAX_NR_ZONES);
 	atomic_set(&pgdat->nr_writeback_throttled, 0);
+	return kswapd_loop(p);
+}
+
+/* kswapd's loop; it also resumes here after parking (kw_park.h). */
+static int kswapd_loop(void *p)
+{
+	unsigned int alloc_order, reclaim_order;
+	unsigned int highest_zoneidx = MAX_NR_ZONES - 1;
+	pg_data_t *pgdat = (pg_data_t *)p;
+	struct task_struct *tsk = current;
+
 	for ( ; ; ) {
 		bool was_frozen;
 
+		kw_park_point(kswapd_loop, p);
 		alloc_order = reclaim_order = READ_ONCE(pgdat->kswapd_order);
 		highest_zoneidx = kswapd_highest_zoneidx(pgdat,
 							highest_zoneidx);
@@ -7681,6 +7694,8 @@ static int kswapd(void *p)
 kswapd_try_sleep:
 		kswapd_try_to_sleep(pgdat, alloc_order, reclaim_order,
 					highest_zoneidx);
+		if (kw_park_pending())
+			continue;
 
 		/* Read the new order and highest_zoneidx */
 		alloc_order = READ_ONCE(pgdat->kswapd_order);

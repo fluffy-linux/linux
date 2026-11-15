@@ -44,6 +44,7 @@
 #include <linux/unicode.h>
 #include <linux/part_stat.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/freezer.h>
 #include <linux/fsnotify.h>
 #include <linux/fs_context.h>
@@ -3949,6 +3950,9 @@ static int ext4_lazyinit_thread(void *arg)
 cont_thread:
 	while (true) {
 		bool next_wakeup_initialized = false;
+
+		/* Nothing held, no timer on the stack: re-entering the loop is all. */
+		kw_park_point(ext4_lazyinit_thread, arg);
 
 		next_wakeup = 0;
 		mutex_lock(&eli->li_list_mtx);

@@ -14,6 +14,7 @@
 #include <linux/export.h>
 #include <linux/percpu.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/smpboot.h>
 
 #include "smpboot.h"
@@ -106,6 +107,7 @@ static int smpboot_thread_fn(void *data)
 	bool should_run;
 
 	while (1) {
+		kw_park_point(smpboot_thread_fn, data);
 		set_current_state(TASK_INTERRUPTIBLE);
 		preempt_disable();
 		if (kthread_should_stop()) {

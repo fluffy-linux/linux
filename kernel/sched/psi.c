@@ -139,6 +139,7 @@
 #include <linux/sched/clock.h>
 #include <linux/workqueue.h>
 #include <linux/psi.h>
+#include <linux/kw_park.h>
 #include "sched.h"
 
 static int psi_bug __read_mostly;
@@ -730,22 +731,32 @@ out:
 	mutex_unlock(&group->rtpoll_trigger_lock);
 }
 
-static int psi_rtpoll_worker(void *data)
+static int psi_rtpoll_loop(void *data)
 {
 	struct psi_group *group = (struct psi_group *)data;
 
-	sched_set_fifo_low(current);
-
 	while (true) {
+		/* Nothing held, no wait queue entry: re-entering the loop is all. */
+		kw_park_point(psi_rtpoll_loop, data);
 		wait_event_interruptible(group->rtpoll_wait,
-				atomic_cmpxchg(&group->rtpoll_wakeup, 1, 0) ||
-				kthread_should_stop());
+				atomic_read(&group->rtpoll_wakeup) ||
+				kthread_should_stop() || kw_park_pending());
 		if (kthread_should_stop())
 			break;
+		/* No wakeup to take: a pending park ended the wait. */
+		if (!atomic_cmpxchg(&group->rtpoll_wakeup, 1, 0))
+			continue;
 
 		psi_rtpoll_work(group);
 	}
 	return 0;
+}
+
+static int psi_rtpoll_worker(void *data)
+{
+	sched_set_fifo_low(current);
+
+	return psi_rtpoll_loop(data);
 }
 
 static void poll_timer_fn(struct timer_list *t)

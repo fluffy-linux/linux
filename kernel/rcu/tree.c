@@ -65,6 +65,7 @@
 #include <linux/mm.h>
 #include <linux/kasan.h>
 #include <linux/context_tracking.h>
+#include <linux/kw_park.h>
 
 #include "tree.h"
 #include "rcu.h"
@@ -2299,21 +2300,33 @@ static noinline void rcu_gp_cleanup(void)
 }
 
 /*
- * Body of kthread that handles grace periods.
+ * The grace-period loop; it also resumes here after parking (kw_park.h),
+ * past rcu_bind_gp_kthread().
  */
-static int __noreturn rcu_gp_kthread(void *unused)
+static int __noreturn rcu_gp_kthread_loop(void *unused)
 {
-	rcu_bind_gp_kthread();
 	for (;;) {
 
 		/* Handle grace-period start. */
 		for (;;) {
+			/*
+			 * No grace period in progress: park here (kw_park.h),
+			 * unless one was requested. A kernel thread that waits
+			 * for a grace period (synchronize_rcu(), rcu_barrier())
+			 * cannot reach its own park point until it ends.
+			 */
+			if (!(READ_ONCE(rcu_state.gp_flags) & RCU_GP_FLAG_INIT))
+				kw_park_point(rcu_gp_kthread_loop, NULL);
 			trace_rcu_grace_period(rcu_state.name, rcu_state.gp_seq,
 					       TPS("reqwait"));
 			WRITE_ONCE(rcu_state.gp_state, RCU_GP_WAIT_GPS);
 			swait_event_idle_exclusive(rcu_state.gp_wq,
-					 READ_ONCE(rcu_state.gp_flags) &
-					 RCU_GP_FLAG_INIT);
+					 (READ_ONCE(rcu_state.gp_flags) &
+					  RCU_GP_FLAG_INIT) || kw_park_pending());
+			/* Parking and no grace period requested: park first. */
+			if (kw_park_pending() &&
+			    !(READ_ONCE(rcu_state.gp_flags) & RCU_GP_FLAG_INIT))
+				continue;
 			rcu_gp_torture_wait();
 			WRITE_ONCE(rcu_state.gp_state, RCU_GP_DONE_GPS);
 			/* Locking provides needed memory barrier. */
@@ -2334,6 +2347,15 @@ static int __noreturn rcu_gp_kthread(void *unused)
 		rcu_gp_cleanup();
 		WRITE_ONCE(rcu_state.gp_state, RCU_GP_CLEANED);
 	}
+}
+
+/*
+ * Body of kthread that handles grace periods.
+ */
+static int __noreturn rcu_gp_kthread(void *unused)
+{
+	rcu_bind_gp_kthread();
+	rcu_gp_kthread_loop(NULL);
 }
 
 /*

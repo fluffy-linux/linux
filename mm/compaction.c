@@ -20,6 +20,7 @@
 #include <linux/page-isolation.h>
 #include <linux/kasan.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/freezer.h>
 #include <linux/page_owner.h>
 #include <linux/psi.h>
@@ -3191,19 +3192,31 @@ void wakeup_kcompactd(pg_data_t *pgdat, int order, int highest_zoneidx)
  * The background compaction daemon, started as a kernel thread
  * from the init process.
  */
+static int kcompactd_loop(void *p);
+
 static int kcompactd(void *p)
 {
 	pg_data_t *pgdat = (pg_data_t *)p;
-	long default_timeout = msecs_to_jiffies(HPAGE_FRAG_CHECK_INTERVAL_MSEC);
-	long timeout = default_timeout;
 
 	set_freezable();
 
 	pgdat->kcompactd_max_order = 0;
 	pgdat->kcompactd_highest_zoneidx = pgdat->nr_zones - 1;
 
+	return kcompactd_loop(p);
+}
+
+/* kcompactd's loop; it also resumes here after parking (kw_park.h). */
+static int kcompactd_loop(void *p)
+{
+	pg_data_t *pgdat = (pg_data_t *)p;
+	long default_timeout = msecs_to_jiffies(HPAGE_FRAG_CHECK_INTERVAL_MSEC);
+	long timeout = default_timeout;
+
 	while (!kthread_should_stop()) {
 		unsigned long pflags;
+
+		kw_park_point(kcompactd_loop, p);
 
 		/*
 		 * Avoid the unnecessary wakeup for proactive compaction
@@ -3213,7 +3226,8 @@ static int kcompactd(void *p)
 			timeout = MAX_SCHEDULE_TIMEOUT;
 		trace_mm_compaction_kcompactd_sleep(pgdat->node_id);
 		if (wait_event_freezable_timeout(pgdat->kcompactd_wait,
-			kcompactd_work_requested(pgdat), timeout) &&
+			kcompactd_work_requested(pgdat) || kw_park_pending(),
+			timeout) && !kw_park_pending() &&
 			!pgdat->proactive_compact_trigger) {
 
 			psi_memstall_enter(&pflags);
@@ -3229,6 +3243,9 @@ static int kcompactd(void *p)
 			timeout = default_timeout;
 			continue;
 		}
+
+		if (kw_park_pending())
+			continue;
 
 		/*
 		 * Start the proactive work with default timeout. Based

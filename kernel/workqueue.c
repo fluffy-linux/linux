@@ -37,6 +37,7 @@
 #include <linux/cpu.h>
 #include <linux/notifier.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/hardirq.h>
 #include <linux/mempolicy.h>
 #include <linux/freezer.h>
@@ -3626,6 +3627,8 @@ static int worker_thread(void *__worker)
 	/* tell the scheduler that this is a workqueue worker */
 	set_pf_worker(true);
 woke_up:
+	/* Idle (WORKER_IDLE), no locks: resume from the top (kw_park.h). */
+	kw_park_point(worker_thread, __worker);
 	raw_spin_lock_irq(&pool->lock);
 
 	/* am I supposed to die? */
@@ -3784,6 +3787,7 @@ static int rescuer_thread(void *__rescuer)
 	 */
 	set_pf_worker(true);
 repeat:
+	kw_park_point(rescuer_thread, __rescuer);
 	set_current_state(TASK_IDLE);
 
 	/*

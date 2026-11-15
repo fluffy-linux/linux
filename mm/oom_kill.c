@@ -41,6 +41,7 @@
 #include <linux/ftrace.h>
 #include <linux/ratelimit.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/init.h>
 #include <linux/mmu_notifier.h>
 #include <linux/cred.h>
@@ -631,7 +632,9 @@ static int oom_reaper(void *unused)
 	while (true) {
 		struct task_struct *tsk = NULL;
 
-		wait_event_freezable(oom_reaper_wait, oom_reaper_list != NULL);
+		kw_park_point(oom_reaper, unused);
+		wait_event_freezable(oom_reaper_wait,
+				     oom_reaper_list != NULL || kw_park_pending());
 		spin_lock_irq(&oom_reaper_lock);
 		if (oom_reaper_list != NULL) {
 			tsk = oom_reaper_list;

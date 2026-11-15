@@ -27,6 +27,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/init_syscalls.h>
 #include <uapi/linux/mount.h>
 #include "base.h"
@@ -437,9 +438,12 @@ static int handle(const char *name, umode_t mode, kuid_t uid, kgid_t gid,
 		return handle_remove(name, dev);
 }
 
+static int devtmpfs_work_fn(void *unused);
+
 static void __noreturn devtmpfs_work_loop(void)
 {
 	while (1) {
+		kw_park_point(devtmpfs_work_fn, NULL);
 		spin_lock(&req_lock);
 		while (requests) {
 			struct req *req = requests;
@@ -482,6 +486,12 @@ out:
  * calls.  That call is done while devtmpfs_init, which is marked __init,
  * synchronously waits for it to complete.
  */
+/* Where devtmpfsd resumes after parking (kw_park.h), past its setup. */
+static int devtmpfs_work_fn(void *unused)
+{
+	devtmpfs_work_loop();
+}
+
 static int __ref devtmpfsd(void *p)
 {
 	int err = devtmpfs_setup(p);
