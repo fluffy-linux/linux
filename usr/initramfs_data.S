@@ -22,15 +22,28 @@
   in the ELF header, as required by certain architectures.
 */
 
+#ifdef __wasm__ /* stock LLVM's WasmAsmParser rejects the "a" flag */
+.section .init.ramfs,"",@
+#else
 .section .init.ramfs,"a"
+#endif
 __irf_start:
 .incbin "usr/initramfs_inc_data"
 __irf_end:
+#ifdef __wasm__
+.size __irf_start, __irf_end - __irf_start
+.size __irf_end, 0
+.section .init.ramfs.info,"",@
+#else
 .section .init.ramfs.info,"a"
+#endif
 .globl __initramfs_size
 __initramfs_size:
 #ifdef CONFIG_64BIT
 	.quad __irf_end - __irf_start
 #else
 	.long __irf_end - __irf_start
+#endif
+#ifdef __wasm__
+.size __initramfs_size, __SIZEOF_LONG__
 #endif

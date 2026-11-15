@@ -38,7 +38,8 @@
 		__EXPORT_SYMBOL_REF(sym)	ASM_NL	\
 	.previous
 
-#if defined(__DISABLE_EXPORTS)
+/* Stock LLVM's WasmAsmParser lacks the "a" section flag and .previous. */
+#if defined(__DISABLE_EXPORTS) || (defined(__wasm__) && !defined(CONFIG_MODULES))
 
 /*
  * Allow symbol exports to be disabled completely so that C code may
