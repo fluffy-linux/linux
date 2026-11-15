@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+menu "Wasm-specific options"
+
+#
+# Execution model (unkernel): the kernel is a single Wasm instance running
+# on one host thread. Kernel tasks are separate Wasm stacks switched with JSPI
+# (JavaScript Promise Integration). User mode is not Wasm: unmodified arm64
+# (AArch64) Linux ELF programs run on a software CPU ("kwemu", see
+# include/kw_emu.h in the unkernel repository) that walks the kernel's
+# Sv48-format page tables.
+#
+
+config WASM
+	bool
+	default y
+	select ARCH_NO_PREEMPT
+	# arm64 user ABI: clone(flags, newsp, ptid, tls, ctid), as on arm64.
+	# arm64's other ABI selects are for compat (AArch32) or BTI/GNU
+	# property notes, which this port does not have.
+	select CLONE_BACKWARDS
+	# seccomp filters see AUDIT_ARCH_AARCH64 and arm64's syscall numbers.
+	select HAVE_ARCH_SECCOMP_FILTER
+	# ptrace's regsets (arm64's), PTRACE_GET_SYSCALL_INFO, /proc/PID/syscall
+	select HAVE_ARCH_TRACEHOOK
+	select HAVE_VIRT_CPU_ACCOUNTING_GEN
+	select HAVE_CONTEXT_TRACKING_USER
+
+	select THREAD_INFO_IN_TASK
+	select GENERIC_CPU_DEVICES
+	select GENERIC_ENTRY
+	select GENERIC_IRQ_SHOW
+	select GENERIC_CLOCKEVENTS
+	select GENERIC_SCHED_CLOCK
+	select HAVE_SYSCALL_TRACEPOINTS
+	select ARCH_HAVE_PANIC_NOTIFY
+	select ARCH_USE_BUILTIN_BSWAP
+	select ARCH_HAS_UBSAN
+	select ARCH_HAS_SYSCALL_WRAPPER
+	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
+	select ARCH_HAS_PTE_SPECIAL
+	select HAVE_PAGE_SIZE_4KB
+	select VMALLOC_FLAT
+	select CMA
+	select HAVE_ARCH_MMAP_RND_BITS
+	select LOCK_MM_AND_FIND_VMA
+	select GENERIC_SMP_IDLE_THREAD if SMP
+	select ARCH_USE_QUEUED_RWLOCKS if SMP
+	select ARCH_TASKS_STAY_ON_CPU if SMP
+
+# arm64 ELF userspace runs on the kwemu software CPU with real page tables
+# (fork, mmap, copy-on-write). The original linux-wasm NOMMU mode (programs
+# as Wasm modules) is not supported by this port.
+config MMU
+	def_bool y
+
+# One instance of the kernel module per CPU, each on its own host thread
+# (a worker), all on one shared memory (KW_SHARED_MEMORY in the arch
+# Makefile). A task's wasm stack lives in the thread that started it, so
+# a task stays on that CPU (ARCH_TASKS_STAY_ON_CPU) except where it can
+# start again on a fresh stack: a user task on its way to user mode, a
+# kthread at a restart point. Interrupts and IPIs are bits in a word per CPU,
+# polled at user slice ends, in idle, when interrupts are enabled and in
+# cpu_relax(). Host devices stay on CPU 0.
+config SMP
+	bool "Symmetric multi-processing (experimental)"
+	help
+	  Build a kernel that runs on as many CPUs as the host offers
+	  (wasm_cpu_count(), at most NR_CPUS). Needs a host that starts one
+	  worker per CPU and kwemu built with atomics
+	  (zig build -Dkwemu-atomics=true). Parking and snapshots
+	  (KW_PARK) work on SMP too; a snapshot restores only with the
+	  CPU count it was saved with.
+
+# Parking every task on demand (arch/wasm/kernel/park.c, linux/kw_park.h),
+# and the snapshots built on it (kernel.md, Parking).
+config KW_PARK
+	def_bool y
+
+config 64BIT
+	def_bool y
+
+config HZ
+	int
+	default 100
+
+config NR_CPUS
+	int "Maximum number of CPUs (2-32)" if SMP
+	range 2 32 if SMP
+	default 16 if SMP
+	default 1
+
+config GENERIC_CSUM
+	def_bool y
+
+config GENERIC_HWEIGHT
+	def_bool y
+
+config ARCH_HAVE_PANIC_NOTIFY
+	bool
+
+config KERNEL_START
+	hex "Kernel load address"
+	default "0x00010000"
+	help
+	  Address to load the kernel at. It is useful to leave a small area
+	  at the beginning of the memory to avoid dangling NULL pointers
+	  wreaking too much havoc.
+
+config ARCH_MMAP_RND_BITS_MIN
+	default 18
+
+config ARCH_MMAP_RND_BITS_MAX
+	default 24
+
+config PGTABLE_LEVELS
+	int
+	default 4
+
+endmenu
