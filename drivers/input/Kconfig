@@ -152,6 +152,15 @@ config INPUT_EVDEV
 	  To compile this driver as a module, choose M here: the
 	  module will be called evdev.
 
+config INPUT_KWINPUT
+	bool "unkernel host keyboard and mouse"
+	depends on WASM
+	help
+	  A keyboard, a relative mouse and an absolute pointer (a tablet,
+	  like QEMU's usb-tablet) whose events come from the JavaScript
+	  host of a unkernel instance (js/core/input.ts). They are
+	  registered only when the host has a display (FB_KWFB).
+
 config INPUT_KUNIT_TEST
 	tristate "KUnit tests for Input" if !KUNIT_ALL_TESTS
 	depends on INPUT && KUNIT
