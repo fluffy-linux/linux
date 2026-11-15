@@ -1028,10 +1028,17 @@ static const struct input_device_id sysrq_ids[] = {
 	{ },
 };
 
+/*
+ * On wasm the keyboards are the host's (kwinput, no VT): opening one tells
+ * the host that a program reads it, and the host then sends its key presses
+ * there instead of to the console. So only watch keyboards that something
+ * else opened; Alt-SysRq still works while a program reads the keyboard.
+ */
 static struct input_handler sysrq_handler = {
 	.filter		= sysrq_filter,
 	.connect	= sysrq_connect,
 	.disconnect	= sysrq_disconnect,
+	.passive_observer = IS_ENABLED(CONFIG_WASM),
 	.name		= "sysrq",
 	.id_table	= sysrq_ids,
 };
