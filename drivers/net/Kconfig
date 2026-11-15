@@ -56,6 +56,14 @@ config BONDING
 	  To compile this driver as a module, choose M here: the module
 	  will be called bonding.
 
+config KWNET
+	bool "unkernel host network device"
+	depends on WASM
+	default y
+	help
+	  Ethernet device whose frames are exchanged with the JavaScript
+	  host of a unkernel instance (js/core/net.ts).
+
 config DUMMY
 	tristate "Dummy net driver support"
 	help
