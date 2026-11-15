@@ -76,6 +76,15 @@ config SND_PCSP
 	  Say M if you don't.
 	  Say Y only if you really know what you do.
 
+config SND_KWSND
+	tristate "unkernel host audio"
+	depends on WASM
+	select SND_PCM
+	help
+	  A playback-only PCM whose samples go to the JavaScript host of a
+	  unkernel instance (js/core/sound.ts). The card is registered only
+	  when the host has audio.
+
 config SND_DUMMY
 	tristate "Dummy (/dev/null) soundcard"
 	select SND_PCM
