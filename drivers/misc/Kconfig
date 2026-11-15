@@ -596,6 +596,17 @@ source "drivers/misc/bcm-vk/Kconfig"
 source "drivers/misc/cardreader/Kconfig"
 source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
+config KWSHM
+	bool "unkernel host access to shmem files"
+	depends on WASM && SHMEM && MEMFD_CREATE
+	help
+	  Lets the JavaScript host of a unkernel instance read and write
+	  the pages of shmem files (memfds and files in /dev/shm) in place.
+	  The host opens files in /dev/shm by name, and guest programs
+	  export a shmem file descriptor through /dev/kwshm
+	  (include/uapi/linux/kwshm.h). Exported pages are pinned until the
+	  export is released. Without a host device nothing is registered.
+
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
 source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
