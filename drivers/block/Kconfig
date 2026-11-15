@@ -220,6 +220,15 @@ config BLK_DEV_NBD
 
 	  If unsure, say N.
 
+config BLK_DEV_KWBLK
+	bool "unkernel host-backed block devices"
+	depends on WASM
+	help
+	  Block devices whose I/O is served by the JavaScript host of a
+	  unkernel instance (a disk image file under Node, HTTP range
+	  requests with an in-memory overlay in a browser). The disks are
+	  named wda, wdb, ...
+
 config BLK_DEV_RAM
 	tristate "RAM block device support"
 	help
