@@ -1950,6 +1950,30 @@ extern int dl_task_check_affinity(struct task_struct *p, const struct cpumask *m
 extern void force_compatible_cpus_allowed_ptr(struct task_struct *p);
 extern void relax_compatible_cpus_allowed_ptr(struct task_struct *p);
 
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+/* Tasks held on their CPU by their stack (init/Kconfig, ARCH_TASKS_STAY_ON_CPU). */
+extern bool sched_stay_release(int dest);
+extern void sched_stay_switch_tail(struct task_struct *prev);
+/*
+ * Arch, called with p->pi_lock held (and its runqueue's lock, but for a
+ * wakeup). May @p, held, be given an affinity that excludes its CPU (and
+ * move later)? If so, arch_stay_move() then asks it to reach
+ * sched_stay_release() soon.
+ */
+extern bool arch_stay_may_move(struct task_struct *p);
+extern void arch_stay_move(struct task_struct *p);
+/*
+ * Arch, called with p->pi_lock held: @p, held, would do better on @cpu
+ * (sched_exec(), or a wakeup on its busy CPU). The arch may pass @cpu to
+ * sched_stay_release() on @p's way back to user mode.
+ */
+extern void arch_stay_move_to(struct task_struct *p, int cpu);
+extern bool sched_stay_idle_soon(int cpu);
+#else
+static inline bool arch_stay_may_move(struct task_struct *p) { return false; }
+static inline void arch_stay_move(struct task_struct *p) { }
+#endif
+
 extern int yield_to(struct task_struct *p, bool preempt);
 extern void set_user_nice(struct task_struct *p, long nice);
 extern int task_prio(const struct task_struct *p);

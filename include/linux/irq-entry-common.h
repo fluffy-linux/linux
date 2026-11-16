@@ -130,6 +130,28 @@ static inline void arch_exit_to_user_mode_work(struct pt_regs *regs,
 #endif
 
 /**
+ * arch_exit_to_user_mode_schedule - Architecture specific reschedule on
+ *				     exit to user mode.
+ *
+ * Invoked from exit_to_user_mode_loop() with interrupts enabled, instead
+ * of schedule(), when a reschedule is due. The task's state is all in its
+ * pt_regs and task_struct here, and the loop then handles whatever work is
+ * pending. An architecture whose tasks stay on their CPU
+ * (ARCH_TASKS_STAY_ON_CPU) can let the task move to another CPU here, and
+ * there start the exit to user mode again on a fresh stack.
+ *
+ * Defaults to schedule().
+ */
+static __always_inline void arch_exit_to_user_mode_schedule(void);
+
+#ifndef arch_exit_to_user_mode_schedule
+static __always_inline void arch_exit_to_user_mode_schedule(void)
+{
+	schedule();
+}
+#endif
+
+/**
  * arch_exit_to_user_mode_prepare - Architecture specific preparation for
  *				    exit to user mode.
  * @regs:	Pointer to currents pt_regs

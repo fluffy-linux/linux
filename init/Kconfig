@@ -766,12 +766,34 @@ config ARCH_SUPPORTS_NUMA_BALANCING
 	bool
 
 #
+# For architectures whose tasks can move to another CPU only at certain
+# points (wasm: a task's stack lives in the host thread of the CPU that
+# ran it, and only that thread can resume it). The arch holds every task
+# on its CPU with migrate_disable() from its first run on, and releases it
+# where it can drop the stack and start the task again on a fresh one
+# elsewhere: a user task at the reschedule on its way to user mode
+# (arch_exit_to_user_mode_schedule(), which calls sched_stay_release()),
+# a kthread at a restart point (arch_kthread_restart_point(),
+# linux/kthread.h). An affinity change that excludes the CPU of a held
+# user task is recorded without waiting, and the task moves on its next
+# way to user mode (arch_stay_move()); for a held kthread it fails with
+# EBUSY instead of waiting for a migrate_enable() that may never come.
+# Where the scheduler would have moved a held task to another CPU itself
+# (sched_exec(), a wakeup on a busy CPU while another is idle), it names
+# that CPU to the arch instead (arch_stay_move_to()), which may move the
+# task there on its way to user mode.
+#
+config ARCH_TASKS_STAY_ON_CPU
+	bool
+
+#
 # For architectures that prefer to flush all TLBs after a number of pages
 # are unmapped instead of sending one IPI per page to flush. The architecture
 # must provide guarantees on what happens if a clean TLB cache entry is
 # written after the unmap. Details are in mm/rmap.c near the check for
 # should_defer_flush. The architecture should also consider if the full flush
 # and the refill costs are offset by the savings of sending fewer IPIs.
+#
 config ARCH_WANT_BATCHED_UNMAP_TLB_FLUSH
 	bool
 

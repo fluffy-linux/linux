@@ -2704,8 +2704,22 @@ static int migration_cpu_stop(void *data)
 	 * we're holding p->pi_lock.
 	 */
 	if (task_rq(p) == rq) {
-		if (is_migration_disabled(p))
+		if (is_migration_disabled(p)) {
+			/*
+			 * Held by its stack again before the stopper ran: it
+			 * moves where it can (sched_stay_release()). For a user
+			 * task that may be after a sleep without end, so do not
+			 * have the caller wait (__set_cpus_allowed_ptr_locked()).
+			 */
+			if (IS_ENABLED(CONFIG_ARCH_TASKS_STAY_ON_CPU) && pending) {
+				arch_stay_move(p);
+				if (!(p->flags & PF_KTHREAD)) {
+					p->migration_pending = NULL;
+					complete = true;
+				}
+			}
 			goto out;
+		}
 
 		if (pending) {
 			p->migration_pending = NULL;
@@ -2815,6 +2829,111 @@ out_unlock:
 	put_task_struct(p);
 	return 0;
 }
+
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+/*
+ * The move sched_stay_release() asks of the stopper. One per CPU: the
+ * stopper runs it as soon as the task is off the CPU, before anything else
+ * there can ask again.
+ */
+static DEFINE_PER_CPU(struct migration_arg, stay_move_arg);
+static DEFINE_PER_CPU(struct cpu_stop_work, stay_move_work);
+
+/*
+ * ARCH_TASKS_STAY_ON_CPU: current, held on this CPU by its stack (migration
+ * disabled since its first run), is about to call schedule() at a point
+ * where the arch can resume it on any CPU on a fresh stack. Let it move
+ * until it runs again, as migrate_enable() would; if an affinity change
+ * excluded this CPU while it was held (__set_cpus_allowed_ptr_locked()),
+ * have the stopper move it as soon as it is off the CPU, and otherwise to
+ * @dest if that is >= 0 (a better CPU the arch was told of while the task
+ * was held: arch_stay_move_to()). Returns false if current is not held
+ * once (nothing changed). When current runs again, the arch holds it with
+ * migrate_disable().
+ */
+bool sched_stay_release(int dest)
+{
+	struct task_struct *p = current;
+	struct affinity_context ac = {
+		.new_mask  = &p->cpus_mask,
+		.flags     = SCA_MIGRATE_ENABLE,
+	};
+	struct set_affinity_pending *pending, *complete = NULL;
+	struct task_struct *push_task = NULL;
+	struct migration_arg *arg = NULL;
+	struct cpu_stop_work *work = NULL;
+	struct rq_flags rf;
+	struct rq *rq;
+	int cpu;
+
+	if (WARN_ON_ONCE(p->migration_disabled != 1))
+		return false;
+
+	guard(preempt)();
+	cpu = smp_processor_id();
+	/*
+	 * Unlocked: an affinity change that races with this check still sees
+	 * the task held, so it records the mask and has the arch bring the
+	 * task back here (arch_stay_move()) before it returns to user mode.
+	 */
+	if (likely(dest < 0 && p->cpus_ptr == &p->cpus_mask &&
+		   cpumask_test_cpu(cpu, &p->cpus_mask)))
+		goto release;
+
+	/* As migrate_enable() and affine_move_task() would, under one lock. */
+	rq = task_rq_lock(p, &rf);
+	if (p->cpus_ptr != &p->cpus_mask)
+		do_set_cpus_allowed(p, &ac);
+	pending = p->migration_pending;
+	if (cpumask_test_cpu(cpu, &p->cpus_mask)) {
+		if ((p->migration_flags & MDF_PUSH) && !rq->push_busy) {
+			rq->push_busy = true;
+			push_task = get_task_struct(p);
+		}
+		if (pending && !pending->stop_pending) {
+			p->migration_pending = NULL;
+			complete = pending;
+		} else if (!pending && !push_task && dest >= 0 && dest != cpu &&
+			   cpumask_test_cpu(dest, &p->cpus_mask) && cpu_active(dest)) {
+			/* A better CPU (sched_exec(), a wakeup): move there. */
+			arg = this_cpu_ptr(&stay_move_arg);
+			*arg = (struct migration_arg) { .task = p, .dest_cpu = dest };
+			work = this_cpu_ptr(&stay_move_work);
+		}
+	} else if (pending) {
+		/* A waiter's request: its stop work moves the task. */
+		if (!pending->stop_pending) {
+			pending->stop_pending = true;
+			arg = &pending->arg;
+			work = &pending->stop_work;
+		}
+		p->migration_flags &= ~MDF_PUSH;
+	} else {
+		/* Recorded while it was held, with nobody waiting. */
+		int dest = cpumask_any_and_distribute(cpu_active_mask, &p->cpus_mask);
+
+		if (dest < nr_cpu_ids) {
+			arg = this_cpu_ptr(&stay_move_arg);
+			*arg = (struct migration_arg) { .task = p, .dest_cpu = dest };
+			work = this_cpu_ptr(&stay_move_work);
+		}
+		p->migration_flags &= ~MDF_PUSH;
+	}
+	task_rq_unlock(rq, p, &rf);
+	/* The stopper runs once current is off the CPU, so after the release. */
+	if (push_task)
+		stop_one_cpu_nowait(cpu, push_cpu_stop, p, &rq->push_work);
+	if (arg)
+		stop_one_cpu_nowait(cpu, migration_cpu_stop, arg, work);
+	if (complete)
+		complete_all(&complete->done);
+release:
+	barrier();
+	p->migration_disabled = 0;
+	this_rq()->nr_pinned--;
+	return true;
+}
+#endif
 
 static inline void mm_update_cpus_allowed(struct mm_struct *mm, const cpumask_t *affmask);
 
@@ -3177,6 +3296,7 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
 	const struct cpumask *cpu_allowed_mask = task_cpu_possible_mask(p);
 	const struct cpumask *cpu_valid_mask = cpu_active_mask;
 	bool kthread = p->flags & PF_KTHREAD;
+	bool stay = false;
 	unsigned int dest_cpu;
 	int ret = 0;
 
@@ -3215,9 +3335,22 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
 			goto out;
 		}
 
-		if (WARN_ON_ONCE(p == current &&
-				 is_migration_disabled(p) &&
-				 !cpumask_test_cpu(task_cpu(p), ctx->new_mask))) {
+		if (IS_ENABLED(CONFIG_ARCH_TASKS_STAY_ON_CPU) &&
+		    is_migration_disabled(p) &&
+		    !cpumask_test_cpu(task_cpu(p), ctx->new_mask)) {
+			/*
+			 * Held on its CPU by its stack (sched_stay_release()).
+			 * A user task moves on its way back to user mode, a
+			 * kernel thread only where the arch can restart it.
+			 */
+			if (!arch_stay_may_move(p)) {
+				ret = -EBUSY;
+				goto out;
+			}
+			stay = true;
+		} else if (WARN_ON_ONCE(p == current &&
+					is_migration_disabled(p) &&
+					!cpumask_test_cpu(task_cpu(p), ctx->new_mask))) {
 			ret = -EBUSY;
 			goto out;
 		}
@@ -3235,6 +3368,21 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
 	}
 
 	do_set_cpus_allowed(p, ctx);
+
+	if (stay) {
+		/*
+		 * Record the mask and return: waiting for the move could take
+		 * as long as a sleep in a system call. The task leaves at its
+		 * next return to user mode (or at once, if it is there), and
+		 * sched_getaffinity() shows the new mask meanwhile.
+		 */
+		struct set_affinity_pending *pending = p->migration_pending;
+
+		if (pending)
+			pending->arg.dest_cpu = dest_cpu;
+		arch_stay_move(p);
+		goto out;
+	}
 
 	return affine_move_task(rq, p, rf, dest_cpu, ctx->flags);
 
@@ -3679,6 +3827,61 @@ static int select_fallback_rq(int cpu, struct task_struct *p)
 	return __select_fallback_rq(cpu, p);
 }
 
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+/*
+ * @cpu is about to go idle: its last task has left the queue, or is on its
+ * way to sleep. idle_cpu() turns true only after the switch, which a task
+ * that the last one woke may outrun. Unlocked, so a hint only.
+ */
+bool sched_stay_idle_soon(int cpu)
+{
+	struct rq *rq = cpu_rq(cpu);
+	/* Without the tasks that sleep but stay queued (DELAY_DEQUEUE). */
+	unsigned int nr = READ_ONCE(rq->nr_running) -
+			  (READ_ONCE(rq->cfs.h_nr_queued) - READ_ONCE(rq->cfs.h_nr_runnable));
+
+	if (nr != 1)
+		return !nr;
+	guard(rcu)();
+	return READ_ONCE(rcu_dereference_all(rq->curr)->__state) != TASK_RUNNING;
+}
+
+/*
+ * @p, held on @cpu by its stack (sched_stay_release()), wakes there. If
+ * @cpu is busy, name another CPU to the arch, which moves @p on its way
+ * back to user mode if @cpu still has other work (arch_stay_move_to()): to
+ * that CPU if it is idle or about to be (sched_stay_idle_soon()), or to
+ * another idle one. It is the waker's CPU for a WF_SYNC wakeup from another
+ * CPU that runs only the waker (about to sleep, as wake_affine_idle()
+ * assumes), else an idle CPU. A WF_SYNC wakeup on @cpu keeps the two
+ * together.
+ */
+static void stay_wake_target(struct task_struct *p, int cpu, int wake_flags)
+{
+	int this_cpu = smp_processor_id(), dest;
+
+	if (!(wake_flags & WF_TTWU) || p->sched_class != &fair_sched_class ||
+	    p->nr_cpus_allowed == 1 || available_idle_cpu(cpu) ||
+	    !arch_stay_may_move(p))
+		return;
+	if (wake_flags & WF_SYNC) {
+		if (this_cpu == cpu)
+			return;
+		if (cpu_rq(this_cpu)->nr_running == 1 &&
+		    cpumask_test_cpu(this_cpu, &p->cpus_mask)) {
+			arch_stay_move_to(p, this_cpu);
+			return;
+		}
+	}
+	for_each_cpu_wrap(dest, &p->cpus_mask, cpu) {
+		if (dest != cpu && available_idle_cpu(dest) && cpu_active(dest)) {
+			arch_stay_move_to(p, dest);
+			return;
+		}
+	}
+}
+#endif
+
 /*
  * The caller (fork, wakeup) owns p->pi_lock, ->cpus_ptr is stable.
  */
@@ -3692,6 +3895,10 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
 		*wake_flags |= WF_RQ_SELECTED;
 	} else {
 		cpu = cpumask_any(p->cpus_ptr);
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+		if (is_migration_disabled(p))
+			stay_wake_target(p, cpu, *wake_flags);
+#endif
 	}
 
 	/*
@@ -5545,6 +5752,24 @@ asmlinkage __visible void schedule_tail(struct task_struct *prev)
 	calculate_sigpending();
 }
 
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+/*
+ * A task that switched out in schedule() after sched_stay_release() starts
+ * again on a fresh stack (on another CPU): finish the switch as that
+ * schedule() would have. Unlike schedule_tail(), no child TID store and no
+ * recalculation of TIF_SIGPENDING: the exit to user mode that follows
+ * must still see a signal pending when the system call it returns from
+ * asks for a restart.
+ */
+void sched_stay_switch_tail(struct task_struct *prev)
+	__releases(__rq_lockp(this_rq()))
+{
+	finish_task_switch(prev);
+	trace_sched_exit_tp(true);
+	preempt_enable();
+}
+#endif
+
 /*
  * context_switch - switch to the new MM and the new thread's register state.
  */
@@ -5724,6 +5949,26 @@ void sched_exec(void)
 	struct migration_arg arg;
 	int dest_cpu;
 
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+	/*
+	 * Held by its stack: cpus_ptr has been this CPU since the task last
+	 * switched out. Give it its own mask, as it had at its first run, so
+	 * that the choice below sees every allowed CPU.
+	 */
+	if (is_migration_disabled(p) && p->cpus_ptr != &p->cpus_mask) {
+		struct affinity_context ac = {
+			.new_mask  = &p->cpus_mask,
+			.flags     = SCA_MIGRATE_ENABLE,
+		};
+		struct rq_flags rf;
+		struct rq *rq;
+
+		rq = task_rq_lock(p, &rf);
+		if (p->cpus_ptr != &p->cpus_mask)
+			do_set_cpus_allowed(p, &ac);
+		task_rq_unlock(rq, p, &rf);
+	}
+#endif
 	scoped_guard (raw_spinlock_irqsave, &p->pi_lock) {
 		dest_cpu = p->sched_class->select_task_rq(p, task_cpu(p), WF_EXEC);
 		if (dest_cpu == smp_processor_id())
@@ -5734,6 +5979,13 @@ void sched_exec(void)
 
 		arg = (struct migration_arg){ p, dest_cpu };
 	}
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+	/* The stopper cannot move it; the arch can, on its way to user mode. */
+	if (is_migration_disabled(p)) {
+		arch_stay_move_to(p, dest_cpu);
+		return;
+	}
+#endif
 	stop_one_cpu(task_cpu(p), migration_cpu_stop, &arg);
 }
 
