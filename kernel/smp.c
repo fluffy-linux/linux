@@ -399,6 +399,11 @@ static void csd_lock_record(call_single_data_t *csd)
 
 static __always_inline void csd_lock_wait(call_single_data_t *csd)
 {
+#ifdef arch_csd_lock_wait
+	/* The arch's wait: it may block for a while instead of spinning. */
+	if (READ_ONCE(csd->node.u_flags) & CSD_FLAG_LOCK)
+		arch_csd_lock_wait(&csd->node.u_flags);
+#endif
 	smp_cond_load_acquire(&csd->node.u_flags, !(VAL & CSD_FLAG_LOCK));
 }
 #endif
@@ -439,6 +444,10 @@ static __always_inline void csd_unlock(call_single_data_t *csd)
 	 * ensure we're all done before releasing data:
 	 */
 	smp_store_release(&csd->node.u_flags, 0);
+#ifdef arch_csd_unlocked
+	/* Wake a waiter that blocks in arch_csd_lock_wait(). */
+	arch_csd_unlocked(&csd->node.u_flags);
+#endif
 }
 
 static DEFINE_PER_CPU_SHARED_ALIGNED(call_single_data_t, csd_data);
