@@ -71,6 +71,10 @@ struct pcpu_chunk {
 	bool			immutable;	/* no [de]population allowed */
 	bool			isolated;	/* isolated from active chunk
 						   slots */
+#if defined(CONFIG_NEED_PER_CPU_KM) && defined(CONFIG_SMP) && \
+	defined(CONFIG_CONTIG_ALLOC)
+	bool			contig_pages;	/* from alloc_contig_pages() */
+#endif
 	int			start_offset;	/* the overlap with the previous
 						   region to have a page aligned
 						   base_addr */

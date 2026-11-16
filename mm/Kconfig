@@ -1036,12 +1036,16 @@ config VMALLOC_FLAT
 	bool
 
 #
-# UP and nommu archs use km based percpu allocator
+# UP and nommu archs use km based percpu allocator, and so do SMP archs
+# whose vmalloc returns directly mapped memory (VMALLOC_FLAT), which cannot
+# vmap() the scattered pages percpu-vm needs; their chunks of every CPU's
+# unit are made with alloc_contig_pages() when no free block is left
 #
 config NEED_PER_CPU_KM
-	depends on !SMP || !MMU
+	depends on !SMP || !MMU || VMALLOC_FLAT
 	bool
 	default y
+	select MEMORY_ISOLATION if SMP && VMALLOC_FLAT && COMPACTION
 
 config NEED_PER_CPU_EMBED_FIRST_CHUNK
 	bool

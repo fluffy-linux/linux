@@ -1737,6 +1737,7 @@ void __percpu *pcpu_alloc_noprof(size_t size, size_t align, bool reserved,
 	gfp_t pcpu_gfp;
 	bool is_atomic;
 	bool do_warn;
+	bool unlocked_failed = false;
 	struct obj_cgroup *objcg = NULL;
 	static atomic_t warn_limit = ATOMIC_INIT(10);
 	struct pcpu_chunk *chunk, *next;
@@ -1834,6 +1835,8 @@ restart:
 			off = pcpu_alloc_area(chunk, bits, bit_align, off);
 			if (off >= 0) {
 				pcpu_reintegrate_chunk(chunk);
+				if (slot == pcpu_free_slot)
+					pcpu_spare_chunk_taken();
 				goto area_found;
 			}
 		}
@@ -1848,7 +1851,27 @@ restart:
 
 	/* No space left.  Create a new chunk. */
 	if (list_empty(&pcpu_chunk_lists[pcpu_free_slot])) {
-		chunk = pcpu_create_chunk(pcpu_gfp);
+		bool try_unlocked = !unlocked_failed &&
+				    pcpu_may_create_chunk_unlocked(gfp);
+
+		/* if this fails, alloc_contig_pages() is tried next */
+		chunk = pcpu_create_chunk(pcpu_gfp |
+					  (try_unlocked ? __GFP_NOWARN : 0));
+		if (!chunk && try_unlocked) {
+			ret = pcpu_create_chunk_unlocked(gfp);
+			if (ret == -EINTR) {
+				pcpu_memcg_post_alloc_hook(objcg, NULL, 0,
+							   size);
+				return NULL;
+			}
+			/*
+			 * After -ENOMEM search once more, without dropping the
+			 * mutex: another task may have added a chunk meanwhile.
+			 */
+			unlocked_failed = ret == -ENOMEM;
+			spin_lock_irqsave(&pcpu_lock, flags);
+			goto restart;
+		}
 		if (!chunk) {
 			err = "failed to allocate new chunk";
 			goto fail;
@@ -3387,6 +3410,7 @@ unsigned long pcpu_nr_pages(void)
 static int __init percpu_enable_async(void)
 {
 	pcpu_async_enabled = true;
+	pcpu_queue_spare_chunk();
 	return 0;
 }
 subsys_initcall(percpu_enable_async);

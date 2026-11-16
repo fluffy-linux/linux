@@ -429,3 +429,22 @@ static bool pcpu_should_reclaim_chunk(struct pcpu_chunk *chunk)
 		 (PCPU_EMPTY_POP_PAGES_HIGH + chunk->nr_empty_pop_pages) &&
 		 chunk->nr_empty_pop_pages >= chunk->nr_pages / 4));
 }
+
+/* chunks are mapped from single pages, so GFP_NOIO is enough to make one */
+static bool pcpu_may_create_chunk_unlocked(gfp_t gfp)
+{
+	return false;
+}
+
+static int pcpu_create_chunk_unlocked(gfp_t gfp)
+{
+	return -ENOMEM;
+}
+
+static void pcpu_spare_chunk_taken(void)
+{
+}
+
+static void pcpu_queue_spare_chunk(void)
+{
+}
