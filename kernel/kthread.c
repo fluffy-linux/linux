@@ -257,7 +257,15 @@ void *kthread_probe_data(struct task_struct *task)
 	return data;
 }
 
-static void __kthread_parkme(struct kthread *self)
+static int kthread_start(void *unused);
+
+/*
+ * @restartable: before the thread function (kthread_start()), where the
+ * thread may be started again instead (arch_kthread_restart_point()): a
+ * per-CPU thread parks there, on the CPU that created it, until its CPU
+ * comes online.
+ */
+static void ___kthread_parkme(struct kthread *self, bool restartable)
 {
 	for (;;) {
 		/*
@@ -280,10 +288,24 @@ static void __kthread_parkme(struct kthread *self)
 		 */
 		preempt_disable();
 		complete(&self->parked);
+		if (restartable)
+			arch_kthread_restart_point(kthread_start, NULL);
 		schedule_preempt_disabled();
+		if (restartable)
+			arch_kthread_restart_cancel();
 		preempt_enable();
 	}
 	__set_current_state(TASK_RUNNING);
+}
+
+static void __kthread_parkme(struct kthread *self)
+{
+	___kthread_parkme(self, false);
+}
+
+static void __kthread_parkme_restartable(struct kthread *self)
+{
+	___kthread_parkme(self, true);
 }
 
 void kthread_parkme(void)
@@ -387,7 +409,6 @@ static int kthread(void *_create)
 	void *data = create->data;
 	struct completion *done;
 	struct kthread *self;
-	int ret;
 
 	self = to_kthread(current);
 
@@ -418,23 +439,42 @@ static int kthread(void *_create)
 	 */
 	preempt_disable();
 	complete(done);
+	/* Nothing on this stack is needed after the wakeup (kthread_start()). */
+	arch_kthread_restart_point(kthread_start, NULL);
 	schedule_preempt_disabled();
+	arch_kthread_restart_cancel();
 	preempt_enable();
 
-	self->started = 1;
+	return kthread_start(NULL);
+}
 
-	/*
-	 * Apply default node affinity if no call to kthread_bind[_mask]() nor
-	 * kthread_affine_preferred() was issued before the first wake-up.
-	 */
-	if (!(current->flags & PF_NO_SETAFFINITY) && !self->preferred_affinity)
-		kthread_affine_node();
+/*
+ * The rest of kthread() after the first wakeup; it needs only current. An
+ * arch whose tasks stay on their CPU (ARCH_TASKS_STAY_ON_CPU) may enter it
+ * on a fresh stack instead, after kthread_bind() moved the new thread, and
+ * again after the park before threadfn.
+ */
+static int kthread_start(void *unused)
+{
+	struct kthread *self = to_kthread(current);
+	int ret;
+
+	if (!self->started) {
+		self->started = 1;
+
+		/*
+		 * Apply default node affinity if no call to kthread_bind[_mask]() nor
+		 * kthread_affine_preferred() was issued before the first wake-up.
+		 */
+		if (!(current->flags & PF_NO_SETAFFINITY) && !self->preferred_affinity)
+			kthread_affine_node();
+	}
 
 	ret = -EINTR;
 	if (!test_bit(KTHREAD_SHOULD_STOP, &self->flags)) {
 		cgroup_kthread_ready();
-		__kthread_parkme(self);
-		ret = threadfn(data);
+		__kthread_parkme_restartable(self);
+		ret = self->threadfn(self->data);
 	}
 	kthread_exit(ret);
 }

@@ -7,6 +7,36 @@
 
 struct mm_struct;
 
+#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
+/*
+ * The kthread is about to sleep in schedule() holding no locks, with
+ * nothing on its stack that it needs after the wakeup: if it is woken on
+ * another CPU, the arch may start it there again on a fresh stack, in
+ * kthread_exit(@fn(@arg)), instead of returning from schedule(). Ends at
+ * arch_kthread_restart_cancel(), after schedule() returned.
+ */
+void arch_kthread_restart_point(int (*fn)(void *), void *arg);
+void arch_kthread_restart_cancel(void);
+/*
+ * The running kthread holds no locks and needs nothing on its stack: move
+ * it to @cpu (its affinity becomes that CPU) and start it again there in
+ * kthread_exit(@fn(@arg)). Returns only if it could not move.
+ */
+void arch_kthread_move(int cpu, int (*fn)(void *), void *arg);
+#else
+static inline void arch_kthread_restart_point(int (*fn)(void *), void *arg)
+{
+}
+
+static inline void arch_kthread_restart_cancel(void)
+{
+}
+
+static inline void arch_kthread_move(int cpu, int (*fn)(void *), void *arg)
+{
+}
+#endif
+
 /* opaque kthread data */
 struct kthread;
 

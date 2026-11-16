@@ -3691,7 +3691,14 @@ sleep:
 	worker_enter_idle(worker);
 	__set_current_state(TASK_IDLE);
 	raw_spin_unlock_irq(&pool->lock);
+	/*
+	 * Idle, no locks: it may start again at woke_up, on a fresh stack
+	 * (a per-CPU pool's first worker runs before its CPU is online, and
+	 * is rebound to it then).
+	 */
+	arch_kthread_restart_point(worker_thread, __worker);
 	schedule();
+	arch_kthread_restart_cancel();
 	goto woke_up;
 }
 
@@ -3811,6 +3818,23 @@ repeat:
 
 		__set_current_state(TASK_RUNNING);
 		list_del_init(&pwq->mayday_node);
+
+		/*
+		 * ARCH_TASKS_STAY_ON_CPU: a running rescuer cannot be moved to
+		 * a per-CPU pool's CPU (worker_attach_to_pool() would leave it
+		 * where it is). Leave the request queued and start again
+		 * there.
+		 */
+		if (IS_ENABLED(CONFIG_ARCH_TASKS_STAY_ON_CPU) && pool->cpu >= 0 &&
+		    !(pool->flags & POOL_DISASSOCIATED) &&
+		    pool->cpu != raw_smp_processor_id()) {
+			list_add(&pwq->mayday_node, &wq->maydays);
+			raw_spin_unlock_irq(&wq_mayday_lock);
+			arch_kthread_move(pool->cpu, rescuer_thread, __rescuer);
+			/* It could not move: serve the pool from here. */
+			raw_spin_lock_irq(&wq_mayday_lock);
+			list_del_init(&pwq->mayday_node);
+		}
 
 		raw_spin_unlock_irq(&wq_mayday_lock);
 
