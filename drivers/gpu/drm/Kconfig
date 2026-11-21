@@ -10,7 +10,7 @@ menuconfig DRM
 	depends on (AGP || AGP=n) && !EMULATED_CMPXCHG && HAS_DMA
 	select DRM_PANEL_ORIENTATION_QUIRKS
 	select HDMI
-	select I2C
+	select I2C if DRM_DDC
 	select DMA_SHARED_BUFFER
 	select SYNC_FILE
 # gallium uses SYS_kcmp for os_same_file_description() to de-duplicate
@@ -41,6 +41,17 @@ config DRM_MIPI_DBI
 config DRM_MIPI_DSI
 	bool
 	depends on DRM
+
+config DRM_DDC
+	bool "Read EDIDs over I2C (DDC)" if EXPERT
+	depends on DRM
+	default y
+	help
+	  Display hardware reads a monitor's EDID over an I2C bus (DDC),
+	  and the DRM core selects I2C for it. Say N only for a kernel
+	  whose display drivers neither read EDIDs over I2C nor use I2C
+	  otherwise without selecting it, such as one with virtio-gpu
+	  alone, which gets the EDID from the device.
 
 config DRM_KMS_HELPER
 	tristate
