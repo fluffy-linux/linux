@@ -7567,7 +7567,7 @@ drm_hdmi_avi_infoframe_from_display_mode(struct hdmi_avi_infoframe *frame,
 	enum hdmi_picture_aspect picture_aspect;
 	u8 vic, hdmi_vic;
 
-	if (!frame || !mode)
+	if (!IS_ENABLED(CONFIG_HDMI) || !frame || !mode)
 		return -EINVAL;
 
 	hdmi_avi_infoframe_init(frame);
@@ -7736,7 +7736,7 @@ drm_hdmi_vendor_infoframe_from_display_mode(struct hdmi_vendor_infoframe *frame,
 		connector->display_info.has_hdmi_infoframe : false;
 	int err;
 
-	if (!frame || !mode)
+	if (!IS_ENABLED(CONFIG_HDMI) || !frame || !mode)
 		return -EINVAL;
 
 	if (!has_hdmi_infoframe)
