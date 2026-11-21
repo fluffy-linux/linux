@@ -6,11 +6,14 @@ config DRM_BRIDGE
 	  Bridge registration and lookup framework.
 
 config DRM_PANEL_BRIDGE
-	def_bool y
+	bool "DRM bridge wrapper of DRM panels" if EXPERT
+	default y
 	depends on DRM_BRIDGE
 	select DRM_PANEL
 	help
-	  DRM bridge wrapper of DRM panels
+	  DRM bridge wrapper of DRM panels. Drivers that need it select
+	  it; a kernel whose only displays are virtual (no panels) can
+	  leave it and the panel framework out.
 
 config DRM_AUX_BRIDGE
 	tristate
