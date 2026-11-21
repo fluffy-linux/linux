@@ -468,8 +468,16 @@ static int virtio_gpu_get_caps_ioctl(struct drm_device *dev,
 	virtio_gpu_notify(vgdev);
 
 copy_exit:
-	ret = wait_event_timeout(vgdev->resp_wq,
-				 atomic_read(&cache_ent->is_valid), 5 * HZ);
+	/*
+	 * A host may start its 3D renderer only when a capset is first asked
+	 * for (it may have to fetch it), so give it longer than the replies to
+	 * other commands, but let a fatal signal end the wait.
+	 */
+	ret = wait_event_killable_timeout(vgdev->resp_wq,
+					  atomic_read(&cache_ent->is_valid),
+					  30 * HZ);
+	if (ret < 0)
+		return ret;
 	if (!ret)
 		return -EBUSY;
 
