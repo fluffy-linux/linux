@@ -150,6 +150,17 @@ config VIRTIO_INPUT
 
 	 If unsure, say M.
 
+config KWVIRTIO
+	bool "unkernel host virtio devices"
+	depends on WASM && HAS_DMA
+	select VIRTIO
+	help
+	  A virtio transport to the JavaScript host of a unkernel instance:
+	  host imports instead of virtio-mmio's registers, split rings in
+	  kernel memory that the host reads in place, and one shared host
+	  interrupt. The host implements the device models (virtio-gpu so
+	  far). Without host devices nothing is registered.
+
 config VIRTIO_MMIO
 	tristate "Platform bus driver for memory mapped virtio devices"
 	depends on HAS_IOMEM && HAS_DMA
