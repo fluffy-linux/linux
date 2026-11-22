@@ -27,6 +27,6 @@ fi
 
 set -- -ae -F "${objtree}/System.map"
 if test -n "$INSTALL_MOD_PATH"; then
-	set -- "$@" -b "$INSTALL_MOD_PATH"
+	set -- "$@" -b "$INSTALL_MOD_PATH" -m /lib/modules
 fi
 exec "$DEPMOD" "$@" "$KERNELRELEASE"
