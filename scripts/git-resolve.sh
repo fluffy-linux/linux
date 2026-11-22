@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/sw/bash/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 # (c) 2025, Sasha Levin <sashal@kernel.org>
 

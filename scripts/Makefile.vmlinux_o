@@ -63,7 +63,7 @@ quiet_cmd_ld_vmlinux.o = LD      $@
 	--start-group $(KBUILD_VMLINUX_LIBS) --end-group \
 	$(cmd_objtool)
 
-cmd_check_function_names = $(srctree)/scripts/check-function-names.sh $@
+cmd_check_function_names = $(CONFIG_SHELL) $(srctree)/scripts/check-function-names.sh $@
 
 define rule_ld_vmlinux.o
 	$(call cmd_and_savecmd,ld_vmlinux.o)

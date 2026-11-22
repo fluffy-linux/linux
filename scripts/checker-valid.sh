@@ -1,4 +1,4 @@
-#!/bin/sh -eu
+#!/sw/bash/bin/bash -eu
 # SPDX-License-Identifier: GPL-2.0
 
 [ ! -x "$(command -v "$1")" ] && exit 1

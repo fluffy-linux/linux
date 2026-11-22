@@ -437,7 +437,7 @@ KCONFIG_CONFIG	?= .config
 export KCONFIG_CONFIG
 
 # SHELL used by kbuild
-CONFIG_SHELL := sh
+CONFIG_SHELL := /sw/bash/bin/bash
 
 HOST_LFS_CFLAGS := $(shell getconf LFS_CFLAGS 2>/dev/null)
 HOST_LFS_LDFLAGS := $(shell getconf LFS_LDFLAGS 2>/dev/null)
@@ -555,7 +555,7 @@ INSTALLKERNEL  := installkernel
 PERL		= perl
 PYTHON3		= python3
 CHECK		= sparse
-BASH		= bash
+BASH		= /sw/bash/bin/bash
 KGZIP		= gzip
 KBZIP2		= bzip2
 KLZOP		= lzop

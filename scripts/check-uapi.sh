@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/sw/bash/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Script to check commits for UAPI backwards compatibility
 
