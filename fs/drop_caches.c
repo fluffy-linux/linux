@@ -48,6 +48,26 @@ static void drop_pagecache_sb(struct super_block *sb, void *unused)
 	iput(toput_inode);
 }
 
+/**
+ * drop_caches - drop clean page cache and reclaimable slab objects
+ * @what: 1 for the page cache, 2 for slab objects (dentries and inodes),
+ *        3 for both, as written to /proc/sys/vm/drop_caches
+ *
+ * Dirty pages and objects in use stay: sync first to drop more.
+ */
+void drop_caches(int what)
+{
+	if (what & 1) {
+		lru_add_drain_all();
+		iterate_supers(drop_pagecache_sb, NULL);
+		count_vm_event(DROP_PAGECACHE);
+	}
+	if (what & 2) {
+		drop_slab();
+		count_vm_event(DROP_SLAB);
+	}
+}
+
 static int drop_caches_sysctl_handler(const struct ctl_table *table, int write,
 		void *buffer, size_t *length, loff_t *ppos)
 {
@@ -59,15 +79,7 @@ static int drop_caches_sysctl_handler(const struct ctl_table *table, int write,
 	if (write) {
 		static int stfu;
 
-		if (sysctl_drop_caches & 1) {
-			lru_add_drain_all();
-			iterate_supers(drop_pagecache_sb, NULL);
-			count_vm_event(DROP_PAGECACHE);
-		}
-		if (sysctl_drop_caches & 2) {
-			drop_slab();
-			count_vm_event(DROP_SLAB);
-		}
+		drop_caches(sysctl_drop_caches);
 		if (!stfu) {
 			pr_info("%s (%d): drop_caches: %d\n",
 				current->comm, task_pid_nr(current),
