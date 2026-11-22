@@ -25,6 +25,7 @@ struct notifier_block;
 
 #ifdef CONFIG_KW_PARK
 extern int kw_park_kthreads;
+extern int kw_park_users;
 
 void kw_park_kthread(int (*fn)(void *), void *arg);
 
@@ -48,6 +49,16 @@ static inline bool kw_park_pending(void)
 }
 
 /*
+ * True while user tasks are asked to park at their user-mode boundary. A
+ * user task that sleeps on its way there, never reaching it (the cgroup
+ * freezer's trap in get_signal()), leaves that sleep while this is set.
+ */
+static inline bool kw_park_users_pending(void)
+{
+	return unlikely(READ_ONCE(kw_park_users));
+}
+
+/*
  * Park here if asked to. A parked thread resumes on a fresh stack in
  * fn(arg), whose return value is its exit code as for a kthread function,
  * and never returns from this call. On SMP the park may be called off
@@ -63,6 +74,11 @@ static inline void kw_park_point(int (*fn)(void *), void *arg)
 }
 #else
 static inline bool kw_park_pending(void)
+{
+	return false;
+}
+
+static inline bool kw_park_users_pending(void)
 {
 	return false;
 }

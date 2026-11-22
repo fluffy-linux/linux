@@ -45,6 +45,7 @@
 #include <linux/compiler.h>
 #include <linux/posix-timers.h>
 #include <linux/cgroup.h>
+#include <linux/kw_park.h>
 #include <linux/audit.h>
 #include <linux/sysctl.h>
 #include <uapi/linux/pidfd.h>
@@ -2966,8 +2967,23 @@ relock:
 			if (current->jobctl & JOBCTL_TRAP_MASK) {
 				do_jobctl_trap();
 				spin_unlock_irq(&sighand->siglock);
-			} else if (current->jobctl & JOBCTL_TRAP_FREEZE)
+			} else if (current->jobctl & JOBCTL_TRAP_FREEZE) {
+				/*
+				 * A park cycle (linux/kw_park.h) waits for this
+				 * task at its user-mode boundary: leave with no
+				 * signal. The park sets TIF_SIGPENDING again, so
+				 * the task traps again once resumed. A vfork child
+				 * stays: it parks only after its exec or exit,
+				 * which its parent waits for where it cannot park.
+				 */
+				if (kw_park_users_pending() &&
+				    !READ_ONCE(current->vfork_done)) {
+					clear_thread_flag(TIF_SIGPENDING);
+					spin_unlock_irq(&sighand->siglock);
+					return false;
+				}
 				do_freezer_trap();
+			}
 
 			goto relock;
 		}
