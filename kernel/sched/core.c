@@ -8159,8 +8159,17 @@ out_unlock:
 #endif /* CONFIG_RT_MUTEXES */
 
 #if !defined(CONFIG_PREEMPTION)
+/*
+ * For architectures without asynchronous interrupts, which set need_resched:
+ * take the pending ones.
+ */
+#ifndef arch_cond_resched_poll
+static inline void arch_cond_resched_poll(void) { }
+#endif
+
 int __sched __cond_resched(void)
 {
+	arch_cond_resched_poll();
 	if (should_resched(0) && !irqs_disabled()) {
 		preempt_schedule_common();
 		return 1;
