@@ -1603,6 +1603,17 @@ config SERIAL_NUVOTON_MA35D1_CONSOLE
 	  but you can alter that using a kernel command line option such as
 	  "console=ttyNVTx".
 
+config SERIAL_KWSERIAL
+	bool "unkernel host serial ports"
+	depends on WASM
+	select SERIAL_CORE
+	help
+	  Serial ports of the JavaScript host of a unkernel instance (in a
+	  browser, ports picked through the Web Serial API), as /dev/ttyACM0
+	  to ttyACM3. Every port operation is a host import and the host
+	  raises one interrupt for all ports. Without host ports nothing is
+	  registered.
+
 endmenu
 
 config SERIAL_MCTRL_GPIO
