@@ -16,7 +16,7 @@ obj-${CONFIG_BPF_LSM}	  += bpf_inode_storage.o
 obj-$(CONFIG_BPF_SYSCALL) += disasm.o mprog.o
 obj-$(CONFIG_BPF_JIT) += trampoline.o
 obj-$(CONFIG_BPF_SYSCALL) += btf.o memalloc.o rqspinlock.o stream.o
-ifeq ($(CONFIG_MMU)$(CONFIG_64BIT),yy)
+ifeq ($(CONFIG_MMU)$(CONFIG_64BIT)$(CONFIG_VMALLOC_FLAT),yy)
 obj-$(CONFIG_BPF_SYSCALL) += arena.o range_tree.o
 endif
 obj-$(CONFIG_BPF_JIT) += dispatcher.o

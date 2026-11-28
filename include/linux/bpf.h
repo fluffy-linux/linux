@@ -742,7 +742,7 @@ void bpf_map_free_internal_structs(struct bpf_map *map, void *obj);
 int bpf_dynptr_from_file_sleepable(struct file *file, u32 flags,
 				   struct bpf_dynptr *ptr__uninit);
 
-#if defined(CONFIG_MMU) && defined(CONFIG_64BIT)
+#if defined(CONFIG_MMU) && defined(CONFIG_64BIT) && !defined(CONFIG_VMALLOC_FLAT)
 void *bpf_arena_alloc_pages_non_sleepable(void *p__map, void *addr__ign, u32 page_cnt, int node_id,
 					  u64 flags);
 void bpf_arena_free_pages_non_sleepable(void *p__map, void *ptr__ign, u32 page_cnt);
