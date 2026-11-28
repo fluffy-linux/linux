@@ -108,6 +108,22 @@ config NF_LOG_SYSLOG
 	  by means of per-address-family sysctl tunables.
 
 if NF_CONNTRACK
+config NF_CONNTRACK_HASHSIZE
+	int "Default size of the connection tracking hash table"
+	default 0
+	help
+	  The number of buckets in the connection tracking hash table, and
+	  so in the NAT table, which takes the same size, when the
+	  nf_conntrack.hashsize parameter does not give one. As with that
+	  parameter, nf_conntrack_max is then eight times the size.
+
+	  0 sizes the table to 1/16384 of RAM (at least 1024 buckets, 65536
+	  above 1 GiB and 262144 above 4 GiB on 64-bit), with one entry per
+	  bucket. Both tables are allocated when connection tracking is
+	  initialised, at boot when it is built in, also if no rule uses it.
+
+	  If unsure, say 0.
+
 config NETFILTER_CONNCOUNT
 	tristate
 

@@ -199,7 +199,7 @@ static void nf_conntrack_all_unlock(void)
 	spin_unlock(&nf_conntrack_locks_all_lock);
 }
 
-unsigned int nf_conntrack_htable_size __read_mostly;
+unsigned int nf_conntrack_htable_size __read_mostly = CONFIG_NF_CONNTRACK_HASHSIZE;
 EXPORT_SYMBOL_GPL(nf_conntrack_htable_size);
 
 unsigned int nf_conntrack_max __read_mostly;
