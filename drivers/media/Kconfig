@@ -236,6 +236,19 @@ endif
 
 source "drivers/media/firewire/Kconfig"
 
+config VIDEO_KWCAM
+	tristate "unkernel host camera"
+	depends on WASM && HAS_DMA && (I2C || I2C=n)
+	select VIDEO_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	help
+	  A V4L2 capture device (/dev/video0) whose frames come from the
+	  JavaScript host of a unkernel instance (js/core/camera.ts): YUYV
+	  and NV12 up to 1280x720 at 30 frames a second. The device is
+	  registered only when the host has a camera. It selects the V4L2
+	  core itself, so no media category of the filter (and so no media
+	  controller) is needed. The driver is drivers/media/platform/kwcam.c.
+
 # Common driver options
 source "drivers/media/common/Kconfig"
 
