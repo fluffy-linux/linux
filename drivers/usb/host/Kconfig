@@ -746,3 +746,14 @@ config USB_XEN_HCD
 	  by the Xen host (usually Dom0).
 	  Only needed if the kernel is running in a Xen guest and generic
 	  access to a USB device is needed.
+
+config USB_KWUSB_HCD
+	bool "unkernel host USB devices (kwusb)"
+	depends on USB && WASM
+	help
+	  A host controller for the USB devices of the JavaScript host of a
+	  unkernel instance (in a browser, devices picked through the WebUSB
+	  API), on an emulated root hub with up to eight ports (USB 2.0, and
+	  USB 3 for SuperSpeed devices). The host performs every transfer as
+	  a whole and raises one interrupt for all ports. Without host ports
+	  nothing is registered.
