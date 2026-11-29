@@ -71,6 +71,20 @@ config DUMMY
 	  To compile this driver as a module, choose M here: the module
 	  will be called dummy.
 
+config DUMMY_NUMDUMMIES
+	int "Number of dummy devices created at load"
+	depends on DUMMY
+	default 1
+	help
+	  The number of dummyN devices the driver creates when it is
+	  loaded, at boot when it is built in, if the dummy.numdummies
+	  parameter does not give one. More can always be added with
+	  "ip link add NAME type dummy".
+
+	  0 creates none, for a system whose tools add their own.
+
+	  If unsure, say 1.
+
 config WIREGUARD
 	tristate "WireGuard secure network tunnel"
 	depends on NET && INET
