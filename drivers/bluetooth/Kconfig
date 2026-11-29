@@ -486,4 +486,15 @@ config BT_INTEL_PCIE
 
 	  Say Y here to compiler support for Intel Bluetooth PCIe device into
 	  the kernel or say M to compile it as module (btintel_pcie)
+config BT_KWBT
+	bool "unkernel host Bluetooth controller"
+	depends on WASM
+	depends on BT=y
+	help
+	  An HCI transport to the JavaScript host of a unkernel instance:
+	  the host's Bluetooth controller (in a browser, an emulated LE
+	  controller over the Web Bluetooth API) becomes hci0 while one is
+	  attached. Packets cross through host imports and the host raises
+	  one interrupt. Without the host device nothing is registered.
+
 endmenu
