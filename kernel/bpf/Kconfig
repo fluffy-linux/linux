@@ -43,6 +43,21 @@ config BPF_SYSCALL
 	  Enable the bpf() system call that allows to manipulate BPF programs
 	  and maps via file descriptors.
 
+config BPF_CGDEV_ONLY
+	bool "bpf() for cgroup device filters only"
+	depends on CGROUPS && !BPF_SYSCALL && !HAVE_EBPF_JIT
+	select BPF
+	help
+	  A bpf() system call that loads, attaches and runs only
+	  BPF_PROG_TYPE_CGROUP_DEVICE programs of the kind container
+	  runtimes (runc, crun, systemd) generate for the cgroup v2 device
+	  controller: no maps, no helpers, no stack, no backward jumps. It
+	  runs them on the interpreter, without the verifier and the rest of
+	  BPF_SYSCALL, for a kernel that has to be small. Any other use of
+	  bpf() fails with EINVAL.
+
+	  If unsure, say N.
+
 config BPF_JIT
 	bool "Enable BPF Just In Time compiler"
 	depends on BPF

@@ -80,6 +80,11 @@ struct cgroup_bpf {
 	struct work_struct release_work;
 };
 
+#elif defined(CONFIG_BPF_CGDEV_ONLY)
+struct cgdev_list;
+struct cgroup_bpf {
+	struct cgdev_list __rcu *cgdev;
+};
 #else /* CONFIG_CGROUP_BPF */
 struct cgroup_bpf {};
 #endif /* CONFIG_CGROUP_BPF */

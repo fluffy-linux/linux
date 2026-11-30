@@ -849,7 +849,7 @@ static int devcgroup_legacy_check_permission(short type, u32 major, u32 minor,
 
 #endif /* CONFIG_CGROUP_DEVICE */
 
-#if defined(CONFIG_CGROUP_DEVICE) || defined(CONFIG_CGROUP_BPF)
+#if defined(CONFIG_CGROUP_DEVICE) || defined(CONFIG_CGROUP_BPF) || defined(CONFIG_BPF_CGDEV_ONLY)
 
 int devcgroup_check_permission(short type, u32 major, u32 minor, short access)
 {
