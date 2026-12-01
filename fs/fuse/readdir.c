@@ -397,11 +397,18 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
 	/* Room for the largest entry the server may send, a direntplus. */
 	size_t minsize = max(PAGE_SIZE,
 			     FUSE_DIRENT_ALIGN(FUSE_NAME_OFFSET_DIRENTPLUS + fc->name_max));
-	size_t bufsize = clamp((unsigned int) ctx->count, minsize, fc->max_pages << PAGE_SHIFT);
+	size_t bufsize;
 	u64 attr_version = 0, evict_ctr = 0;
 	bool locked;
-	struct page **pages = fuse_readdir_alloc_buf(ap, &bufsize, minsize);
+	struct page **pages;
 
+	/* Flat vmalloc can only map physically contiguous pages: one page. */
+	if (IS_ENABLED(CONFIG_VMALLOC_FLAT))
+		minsize = bufsize = PAGE_SIZE;
+	else
+		bufsize = clamp((unsigned int) ctx->count, minsize,
+				fc->max_pages << PAGE_SHIFT);
+	pages = fuse_readdir_alloc_buf(ap, &bufsize, minsize);
 	if (!pages)
 		return -ENOMEM;
 
