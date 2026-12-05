@@ -3854,7 +3854,12 @@ static void cpuset_fork(struct task_struct *task)
 		if (cs == &top_cpuset)
 			return;
 
-		set_cpus_allowed_ptr(task, current->cpus_ptr);
+		/*
+		 * The parent's affinity, not cpus_ptr: under migrate_disable()
+		 * that is only the CPU the parent last ran on, and the child
+		 * would keep it as its affinity.
+		 */
+		set_cpus_allowed_ptr(task, &current->cpus_mask);
 		/*
 		 * A cpuset.mems update can update current->mems_allowed
 		 * concurrently, so retry it again if it really happens.
