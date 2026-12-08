@@ -71,6 +71,7 @@ config CRC32_ARCH
 	default y if RISCV && RISCV_ISA_ZBC
 	default y if S390
 	default y if SPARC64
+	default y if WASM
 	default y if X86
 
 config CRC64
