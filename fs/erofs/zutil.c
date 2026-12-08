@@ -65,10 +65,10 @@ void z_erofs_put_gbuf(void *ptr) __releases(gbuf->lock)
 int z_erofs_gbuf_growsize(unsigned int nrpages)
 {
 	static DEFINE_MUTEX(gbuf_resize_mutex);
-	struct page **tmp_pages = NULL;
+	struct page **tmp_pages = NULL, **old_pages;
 	struct z_erofs_gbuf *gbuf;
 	void *ptr, *old_ptr;
-	int last, i, j;
+	int last, i, j, old_nrpages;
 
 	guard(mutex)(&gbuf_resize_mutex);
 	/* avoid shrinking gbufs, since no idea how many fses rely on */
@@ -83,27 +83,47 @@ int z_erofs_gbuf_growsize(unsigned int nrpages)
 		if (!tmp_pages)
 			goto out;
 
-		for (j = 0; j < gbuf->nrpages; ++j)
-			tmp_pages[j] = gbuf->pages[j];
-		do {
-			last = j;
-			j = alloc_pages_bulk(GFP_KERNEL, nrpages, tmp_pages);
-			if (last == j)
+		if (IS_ENABLED(CONFIG_VMALLOC_FLAT)) {
+			/*
+			 * A flat vmalloc cannot map scattered pages: take new
+			 * ones in one physically contiguous piece.
+			 */
+			ptr = alloc_pages_exact(nrpages << PAGE_SHIFT,
+						GFP_KERNEL);
+			if (!ptr)
 				goto out;
-		} while (j != nrpages);
+			for (j = 0; j < nrpages; ++j)
+				tmp_pages[j] = virt_to_page(ptr +
+							    j * PAGE_SIZE);
+		} else {
+			for (j = 0; j < gbuf->nrpages; ++j)
+				tmp_pages[j] = gbuf->pages[j];
+			do {
+				last = j;
+				j = alloc_pages_bulk(GFP_KERNEL, nrpages,
+						     tmp_pages);
+				if (last == j)
+					goto out;
+			} while (j != nrpages);
 
-		ptr = vmap(tmp_pages, nrpages, VM_MAP, PAGE_KERNEL);
-		if (!ptr)
-			goto out;
+			ptr = vmap(tmp_pages, nrpages, VM_MAP, PAGE_KERNEL);
+			if (!ptr)
+				goto out;
+		}
 
 		spin_lock(&gbuf->lock);
-		kfree(gbuf->pages);
+		old_pages = gbuf->pages;
+		old_nrpages = gbuf->nrpages;
 		old_ptr = gbuf->ptr;
 		gbuf->pages = tmp_pages;
 		gbuf->ptr = ptr;
 		gbuf->nrpages = nrpages;
 		spin_unlock(&gbuf->lock);
 		vunmap(old_ptr);
+		if (IS_ENABLED(CONFIG_VMALLOC_FLAT))
+			for (j = 0; j < old_nrpages; ++j)
+				__free_page(old_pages[j]);
+		kfree(old_pages);
 		tmp_pages = NULL;
 	}
 	z_erofs_gbuf_nrpages = nrpages;
