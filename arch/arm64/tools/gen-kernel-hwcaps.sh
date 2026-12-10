@@ -1,4 +1,4 @@
-#!/bin/sh -e
+#!/sw/bash/bin/bash -e
 # SPDX-License-Identifier: GPL-2.0
 #
 # gen-kernel-hwcap.sh - Generate kernel internal hwcap.h definitions
