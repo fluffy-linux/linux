@@ -19,7 +19,7 @@ quiet_cmd_gen_cpucaps = GEN     $@
       cmd_gen_cpucaps = mkdir -p $(dir $@); $(AWK) -f $(real-prereqs) > $@
 
 quiet_cmd_gen_kernel_hwcap = GEN     $@
-      cmd_gen_kernel_hwcap = mkdir -p $(dir $@); /bin/sh -e $(real-prereqs) > $@
+      cmd_gen_kernel_hwcap = mkdir -p $(dir $@); $(CONFIG_SHELL) -e $(real-prereqs) > $@
 
 quiet_cmd_gen_sysreg = GEN     $@
       cmd_gen_sysreg = mkdir -p $(dir $@); $(AWK) -f $(real-prereqs) > $@
