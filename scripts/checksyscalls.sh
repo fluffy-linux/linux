@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/sw/bash/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 #
 # Check if current architecture are missing any function calls compared

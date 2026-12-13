@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/sw/bash/bin/bash
 #
 # Copyright 2003 Wichert Akkerman <wichert@wiggy.net>
 #

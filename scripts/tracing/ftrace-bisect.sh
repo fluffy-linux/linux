@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/sw/bash/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 #
 # Here's how to use this:

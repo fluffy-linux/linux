@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/sw/bash/bin/bash
 # ----------------------------------------------------------------------
 # extract-ikconfig - Extract the .config file from a kernel image
 #
