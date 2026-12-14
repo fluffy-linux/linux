@@ -480,6 +480,14 @@ void __init prepare_namespace(void)
 
 	if (root_wait)
 		wait_for_root(saved_root_name);
+	/*
+	 * The devices on the initial root's /dev too, so that the root's
+	 * mount options can name them by path: btrfs's device= for a root
+	 * on more than one device (a seed and its sprout) with no
+	 * initramfs to scan them first.  The old root goes, with this
+	 * mount, at the pivot below.
+	 */
+	devtmpfs_mount();
 	mount_root(saved_root_name);
 	devtmpfs_mount();
 
