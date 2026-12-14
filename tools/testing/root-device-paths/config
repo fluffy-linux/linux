@@ -1,0 +1,17 @@
+# root-device-paths (run.sh): the kernel is allnoconfig with these.  No
+# initramfs (no BLK_DEV_INITRD): the initial root is the kernel's own,
+# /dev and /dev/console (init/noinitramfs.c).
+CONFIG_64BIT=y
+CONFIG_PRINTK=y
+CONFIG_TTY=y
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_PCI=y
+CONFIG_VIRTIO_MENU=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_BLOCK=y
+CONFIG_BLK_DEV=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_BTRFS_FS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
