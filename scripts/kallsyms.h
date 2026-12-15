@@ -29,12 +29,13 @@ struct sysmap_symbol {
 	char type;
 };
 
-/* The symbols of an ELF file that System.map lists, in its order. */
+/* The symbols of a vmlinux that System.map lists, in its order. */
 struct sysmap {
 	struct sysmap_symbol *syms;
 	size_t nr_syms;
 	int addr_width;		/* hex digits of an address */
 	struct elf_file elf;	/* the mapping the names point into */
+	char *nm_out;		/* or the nm listing they point into */
 };
 
 struct sysmap *sysmap_read(const char *path);

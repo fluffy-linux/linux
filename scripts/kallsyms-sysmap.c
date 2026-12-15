@@ -219,9 +219,107 @@ static struct sysmap_symbol *elf_read_symbols(const struct elf_file *elf,
 	return syms;
 }
 
+static bool is_elf(const char *path)
+{
+	char magic[SELFMAG];
+	FILE *f = fopen(path, "rb");
+	bool elf;
+
+	if (!f)
+		return true;	/* let elf_open_ro() report it */
+	elf = fread(magic, 1, SELFMAG, f) == SELFMAG &&
+	      memcmp(magic, ELFMAG, SELFMAG) == 0;
+	fclose(f);
+	return elf;
+}
+
+/*
+ * A vmlinux that is not ELF (a WebAssembly module): its symbols as $NM lists
+ * them, which is what mksysmap read.
+ */
+static void nm_read_symbols(const char *path, struct sysmap *map)
+{
+	const char *nm = getenv("NM");
+	size_t len = 0, cap = 1 << 20, n = 0, nr_alloc = 4096;
+	char *cmd, *line, *next;
+	FILE *pipe;
+
+	if (!nm || !*nm)
+		nm = "nm";
+	cmd = xmalloc(strlen(nm) + strlen(path) + 16);
+	sprintf(cmd, "%s -n '%s'", nm, path);
+	pipe = popen(cmd, "r");
+	if (!pipe) {
+		perror(cmd);
+		exit(EXIT_FAILURE);
+	}
+	map->nm_out = xmalloc(cap);
+	for (;;) {
+		size_t got = fread(map->nm_out + len, 1, cap - len - 1, pipe);
+
+		len += got;
+		if (len < cap - 1)
+			break;
+		cap *= 2;
+		map->nm_out = xrealloc(map->nm_out, cap);
+	}
+	map->nm_out[len] = '\0';
+	if (pclose(pipe) != 0) {
+		fprintf(stderr, "%s failed\n", cmd);
+		exit(EXIT_FAILURE);
+	}
+	free(cmd);
+
+	map->syms = xmalloc(nr_alloc * sizeof(*map->syms));
+	map->addr_width = 16;
+	for (line = map->nm_out; *line; line = next) {
+		char *addr_end, *name, *end;
+		char type;
+
+		next = strchr(line, '\n');
+		if (next)
+			*next++ = '\0';
+		else
+			next = line + strlen(line);
+
+		/* "<addr> <type> <name>"; undefined symbols have no address. */
+		if (!isxdigit((unsigned char)*line))
+			continue;
+		addr_end = strchr(line, ' ');
+		if (!addr_end || !addr_end[1] || addr_end[2] != ' ')
+			continue;
+		type = addr_end[1];
+		name = addr_end + 3;
+		end = name + strlen(name);
+		while (end > name && isspace((unsigned char)end[-1]))
+			*--end = '\0';
+		if (sysmap_omits(name, type))
+			continue;
+
+		if (n == nr_alloc) {
+			nr_alloc *= 2;
+			map->syms = xrealloc(map->syms,
+					     nr_alloc * sizeof(*map->syms));
+		}
+		map->addr_width = addr_end - line;
+		map->syms[n].addr = strtoull(line, NULL, 16);
+		map->syms[n].name = name;
+		map->syms[n].type = type;
+		n++;
+	}
+
+	qsort(map->syms, n, sizeof(*map->syms), compare_symbols);
+	map->nr_syms = n;
+}
+
 struct sysmap *sysmap_read(const char *path)
 {
 	struct sysmap *map = xcalloc(1, sizeof(*map));
+
+	if (!is_elf(path)) {
+		nm_read_symbols(path, map);
+		return map;
+	}
 
 	/* The names point into the mapping; keep it until the map is freed. */
 	if (elf_open_ro(path, (1 << ET_EXEC) | (1 << ET_DYN), &map->elf))
@@ -247,6 +345,9 @@ void sysmap_write(const struct sysmap *map, FILE *out)
 void sysmap_free(struct sysmap *map)
 {
 	free(map->syms);
-	elf_close(&map->elf);
+	if (map->nm_out)
+		free(map->nm_out);
+	else
+		elf_close(&map->elf);
 	free(map);
 }
