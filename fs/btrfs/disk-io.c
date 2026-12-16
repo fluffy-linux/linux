@@ -9,6 +9,7 @@
 #include <linux/writeback.h>
 #include <linux/workqueue.h>
 #include <linux/kthread.h>
+#include <linux/kw_park.h>
 #include <linux/slab.h>
 #include <linux/migrate.h>
 #include <linux/ratelimit.h>
@@ -1530,6 +1531,12 @@ static int cleaner_kthread(void *arg)
 	int again;
 
 	while (1) {
+		/*
+		 * Nothing held and nothing on the stack (the running bit was
+		 * cleared before the last sleep): re-entering the loop is all.
+		 */
+		kw_park_point(cleaner_kthread, arg);
+
 		again = 0;
 
 		set_bit(BTRFS_FS_CLEANER_RUNNING, &fs_info->flags);
@@ -1619,6 +1626,12 @@ static int transaction_kthread(void *arg)
 	bool cannot_commit;
 
 	do {
+		/*
+		 * Nothing held, and the last sleep's timer is gone: re-entering
+		 * the loop is all.
+		 */
+		kw_park_point(transaction_kthread, arg);
+
 		cannot_commit = false;
 		delay = secs_to_jiffies(fs_info->commit_interval);
 		mutex_lock(&fs_info->transaction_kthread_mutex);
