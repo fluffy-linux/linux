@@ -201,8 +201,18 @@ struct squashfs_cache_entry *squashfs_cache_get(struct super_block *sb,
 
 			spin_lock(&cache->lock);
 
-			if (entry->length < 0)
+			if (entry->length < 0) {
 				entry->error = entry->length;
+				/*
+				 * Running out of memory says nothing about the
+				 * block: its readers now see the error, but the
+				 * entry is not left to answer for the block, so
+				 * the next reader reads it again.  Any other
+				 * error stays, as the block's own.
+				 */
+				if (entry->error == -ENOMEM)
+					entry->block = SQUASHFS_INVALID_BLK;
+			}
 
 			entry->pending = 0;
 
