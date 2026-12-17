@@ -62,9 +62,6 @@ extern const struct squashfs_decompressor_thread_ops squashfs_decompressor_multi
 #ifdef CONFIG_SQUASHFS_DECOMP_MULTI_PERCPU
 extern const struct squashfs_decompressor_thread_ops squashfs_decompressor_percpu;
 #endif
-#ifdef CONFIG_SQUASHFS_DECOMP_SHARED
-extern const struct squashfs_decompressor_thread_ops squashfs_decompressor_shared;
-#endif
 
 /* export.c */
 extern __le64 *squashfs_read_inode_lookup_table(struct super_block *, u64, u64,

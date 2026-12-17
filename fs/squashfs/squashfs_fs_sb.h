@@ -78,8 +78,5 @@ struct squashfs_sb_info {
 	bool					panic_on_errors;
 	const struct squashfs_decompressor_thread_ops *thread_ops;
 	int					max_thread_num;
-	/* The compressor options as on disk, while the decompressor is set up */
-	void					*comp_opts_disk;
-	int					comp_opts_disk_len;
 };
 #endif
