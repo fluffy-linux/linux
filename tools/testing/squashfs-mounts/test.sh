@@ -11,7 +11,6 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t debugfs debugfs /sys/kernel/debug
 mount -t tmpfs tmpfs /tmp
-modprobe squashfs || fail "modprobe squashfs"
 
 fail() {
 	echo "squashfs-mounts: FAIL: $*"
@@ -42,13 +41,8 @@ check() {
 
 # fail_under FUNCTION: failslab fails the next slab allocation made with
 # FUNCTION on the stack by a task whose /proc/self/make-it-fail is 1.
-# FUNCTION ends where the next symbol starts (addresses compared as
-# strings of 16 hex digits: a module's symbols are not in order).
 fail_under() {
-	set -- $(awk -v f="$1" '
-		NR == FNR { if ($3 == f) s = $1; next }
-		$1 > s && (e == "" || $1 < e) { e = $1 }
-		END { if (s != "" && e != "") print "0x" s, "0x" e }' /proc/kallsyms /proc/kallsyms)
+	set -- $(awk -v f="$1" '$3 == f { print "0x" $1; getline; print "0x" $1; exit }' /proc/kallsyms)
 	test $# = 2 || fail "no symbol for failslab"
 	d=/sys/kernel/debug/failslab
 	echo "$1" > $d/require-start
@@ -264,45 +258,6 @@ test "$(cat /sys/kernel/debug/failslab/times)" = 0 || fail "no allocation failed
 cat "/m/$f" > /dev/null || fail "the read after the allocation failure failed"
 check /m zstd
 umount /m
-
-echo "squashfs-mounts: case: the shrinker frees the buffers no one holds"
-# Every file of 64 fresh mounts read: their caches' buffers, counted by
-# the shrinker.  drop_caches runs the shrinkers until they free little:
-# all go (no one holds an entry), and every file reads back again.  So
-# again, with memory running short instead: the page cache filled with
-# reads of a disk twice the size of memory (sparse: zeros), so that
-# kswapd reclaims all along, and shrinks.
-cache_buffers() {
-	awk '{ n += $2 } END { print n + 0 }' /sys/kernel/debug/shrinker/squashfs-cache-*/count
-}
-read_all() {
-	i=1
-	while test $i -le 64
-	do
-		check /m/$i zstd
-		i=$((i + 1))
-	done
-}
-mounts zstd 64
-read_all
-n=$(cache_buffers)
-test "$n" -ge $((64 * 32)) || fail "$n cache buffers counted for 64 mounts read"
-echo 2 > /proc/sys/vm/drop_caches
-test "$(cache_buffers)" = 0 || fail "$(cache_buffers) of $n cache buffers left after drop_caches"
-read_all
-unmount_all
-mounts zstd 64
-read_all
-n=$(cache_buffers)
-dd if=/dev/vdb of=/dev/null bs=1M 2> /dev/null || fail "dd failed"
-left=$(cache_buffers)
-echo "squashfs-mounts: $left of $n cache buffers left with memory short"
-test "$left" -lt "$n" || fail "all $n cache buffers left with memory short"
-read_all
-unmount_all
-
-echo "squashfs-mounts: case: unloading"
-rmmod squashfs || fail "rmmod squashfs"
 
 echo "squashfs-mounts: ok"
 end
