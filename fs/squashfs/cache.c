@@ -37,6 +37,9 @@
 #include <linux/vmalloc.h>
 #include <linux/sched.h>
 #include <linux/spinlock.h>
+#include <linux/shrinker.h>
+#include <linux/list.h>
+#include <linux/atomic.h>
 #include <linux/wait.h>
 #include <linux/pagemap.h>
 
@@ -100,10 +103,20 @@ static void squashfs_cache_wake_block(struct squashfs_cache *cache, u64 block)
 }
 
 /*
+ * Every cache, for the shrinker below, and the buffers they have
+ * allocated.
+ */
+static LIST_HEAD(squashfs_caches);
+static DEFINE_SPINLOCK(squashfs_caches_lock);
+static atomic_long_t squashfs_cache_buffers;
+static struct shrinker *squashfs_cache_shrinker;
+
+/*
  * An entry's buffers are allocated the first time it is filled, not
  * when the cache is made: a mount's caches cost nothing until it is
  * read (on a system of many mounts, most are hardly ever read).  The
- * entry being filled is the filler's alone.
+ * entry being filled is the filler's alone.  Under memory pressure the
+ * shrinker frees them again.
  */
 static int squashfs_cache_entry_buffers(struct squashfs_cache *cache,
 	struct squashfs_cache_entry *entry)
@@ -115,9 +128,71 @@ static int squashfs_cache_entry_buffers(struct squashfs_cache *cache,
 			entry->data[i] = kmalloc(PAGE_SIZE, GFP_KERNEL);
 			if (entry->data[i] == NULL)
 				return -ENOMEM;
+			atomic_long_inc(&squashfs_cache_buffers);
 		}
 	}
 	return 0;
+}
+
+/*
+ * The shrinker: the buffers of entries no one holds (refcount 0, so not
+ * being filled either) are freed, and those entries forget their blocks;
+ * their next fill allocates them again.
+ */
+static unsigned long squashfs_cache_count(struct shrinker *shrinker,
+	struct shrink_control *sc)
+{
+	unsigned long buffers = atomic_long_read(&squashfs_cache_buffers);
+
+	return buffers ? buffers : SHRINK_EMPTY;
+}
+
+static unsigned long squashfs_cache_scan(struct shrinker *shrinker,
+	struct shrink_control *sc)
+{
+	struct squashfs_cache *cache;
+	unsigned long freed = 0;
+	int i, j;
+
+	spin_lock(&squashfs_caches_lock);
+	list_for_each_entry(cache, &squashfs_caches, list) {
+		spin_lock(&cache->lock);
+		for (i = 0; i < cache->entries && freed < sc->nr_to_scan; i++) {
+			struct squashfs_cache_entry *entry = &cache->entry[i];
+
+			if (entry->refcount || entry->data[0] == NULL)
+				continue;
+			entry->block = SQUASHFS_INVALID_BLK;
+			for (j = 0; j < cache->pages && entry->data[j]; j++) {
+				kfree(entry->data[j]);
+				entry->data[j] = NULL;
+				freed++;
+			}
+		}
+		spin_unlock(&cache->lock);
+		if (freed >= sc->nr_to_scan)
+			break;
+	}
+	spin_unlock(&squashfs_caches_lock);
+
+	atomic_long_sub(freed, &squashfs_cache_buffers);
+	return freed ? freed : SHRINK_STOP;
+}
+
+void squashfs_cache_shrinker_init(void)
+{
+	/* Without one, the buffers stay until their caches go. */
+	squashfs_cache_shrinker = shrinker_alloc(0, "squashfs-cache");
+	if (squashfs_cache_shrinker) {
+		squashfs_cache_shrinker->count_objects = squashfs_cache_count;
+		squashfs_cache_shrinker->scan_objects = squashfs_cache_scan;
+		shrinker_register(squashfs_cache_shrinker);
+	}
+}
+
+void squashfs_cache_shrinker_exit(void)
+{
+	shrinker_free(squashfs_cache_shrinker);
 }
 
 /*
@@ -333,19 +408,27 @@ void squashfs_cache_put(struct squashfs_cache_entry *entry)
  */
 void squashfs_cache_delete(struct squashfs_cache *cache)
 {
+	long buffers = 0;
 	int i, j;
 
 	if (IS_ERR(cache) || cache == NULL)
 		return;
 
+	spin_lock(&squashfs_caches_lock);
+	list_del(&cache->list);
+	spin_unlock(&squashfs_caches_lock);
+
 	for (i = 0; i < cache->entries; i++) {
 		if (cache->entry[i].data) {
-			for (j = 0; j < cache->pages; j++)
+			for (j = 0; j < cache->pages; j++) {
+				buffers += cache->entry[i].data[j] != NULL;
 				kfree(cache->entry[i].data[j]);
+			}
 			kfree(cache->entry[i].data);
 		}
 		kfree(cache->entry[i].actor);
 	}
+	atomic_long_sub(buffers, &squashfs_cache_buffers);
 
 	kfree(cache->entry);
 	kfree(cache);
@@ -372,6 +455,7 @@ struct squashfs_cache *squashfs_cache_init(char *name, int entries,
 		ERROR("Failed to allocate %s cache\n", name);
 		return ERR_PTR(-ENOMEM);
 	}
+	INIT_LIST_HEAD(&cache->list);
 
 	cache->entry = kzalloc_objs(*(cache->entry), entries);
 	if (cache->entry == NULL) {
@@ -411,6 +495,9 @@ struct squashfs_cache *squashfs_cache_init(char *name, int entries,
 		}
 	}
 
+	spin_lock(&squashfs_caches_lock);
+	list_add(&cache->list, &squashfs_caches);
+	spin_unlock(&squashfs_caches_lock);
 	return cache;
 
 cleanup:

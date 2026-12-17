@@ -33,6 +33,7 @@ struct squashfs_cache {
 	spinlock_t		lock;
 	wait_queue_head_t	wait_queue;
 	struct squashfs_cache_entry *entry;
+	struct list_head	list;	/* in cache.c's caches, for its shrinker */
 };
 
 struct squashfs_cache_entry {

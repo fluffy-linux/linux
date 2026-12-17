@@ -656,6 +656,8 @@ static int __init init_squashfs_fs(void)
 		return err;
 	}
 
+	squashfs_cache_shrinker_init();
+
 	pr_info("version 4.0 (2009/01/31) Phillip Lougher\n");
 
 	return 0;
@@ -665,6 +667,7 @@ static int __init init_squashfs_fs(void)
 static void __exit exit_squashfs_fs(void)
 {
 	unregister_filesystem(&squashfs_fs_type);
+	squashfs_cache_shrinker_exit();
 	destroy_inodecache();
 }
 

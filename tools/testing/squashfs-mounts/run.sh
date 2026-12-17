@@ -16,9 +16,9 @@
 #
 # Usage: tools/testing/squashfs-mounts/run.sh [OUT [EXTRA]]
 #        (from the top of the tree; OUT: ./squashfs-mounts.out)
-# Needs: an x86_64 compiler for the kernel, a static busybox (BUSYBOX, or
-# busybox on the PATH), mksquashfs (squashfs-tools) and
-# qemu-system-x86_64.
+# Needs: an x86_64 compiler for the kernel, depmod (kmod), a static
+# busybox (BUSYBOX, or busybox on the PATH), mksquashfs (squashfs-tools)
+# and qemu-system-x86_64.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -41,7 +41,7 @@ do
 		exit 1
 	fi
 done
-make -C "$src" O="$out" ARCH=x86_64 -j"$(nproc)" bzImage >> "$out/build.log"
+make -C "$src" O="$out" ARCH=x86_64 -j"$(nproc)" bzImage modules >> "$out/build.log"
 
 # The initramfs: busybox, test.sh as /init, and the images, each with the
 # SHA-256 of its files (sha256sum -c's list, paths relative to its top).
@@ -49,6 +49,10 @@ rm -rf "$out/initramfs" "$out/gcov"
 mkdir -p "$out/initramfs/bin" "$out/initramfs/img"
 cp "$busybox" "$out/initramfs/bin/busybox"
 cp "$here/test.sh" "$out/initramfs/init"
+# (The modules' dependencies by depmod itself: the tree's depmod.sh
+# looks for them where Fluffy installs them.)
+make -C "$src" O="$out" ARCH=x86_64 INSTALL_MOD_PATH="$out/initramfs" DEPMOD=true modules_install >> "$out/build.log"
+depmod -b "$out/initramfs" "$(make -s -C "$src" O="$out" ARCH=x86_64 kernelrelease)"
 image() { # NAME DIR MKSQUASHFS-OPTIONS...
 	local name=$1 dir=$2
 	shift 2
@@ -70,9 +74,11 @@ cp "$out/initramfs/img/zstd.sha256" "$out/initramfs/img/corrupt.sha256"
 dd if=/dev/zero of="$out/initramfs/img/corrupt.sqfs" bs=1 seek=96 count=64 conv=notrunc status=none
 (cd "$out/initramfs" && find . | cpio -o -H newc --quiet | gzip -1) > "$out/initramfs.cpio.gz"
 
-# The disk test.sh leaves the coverage on (a tar archive), if any.
-rm -f "$out/gcov.tar"
+# The disk test.sh leaves the coverage on (a tar archive), if any; and
+# one twice the size of memory, of zeros, that it reads.
+rm -f "$out/gcov.tar" "$out/zeros.img"
 truncate -s 64M "$out/gcov.tar"
+truncate -s 4G "$out/zeros.img"
 
 kvm=()
 if test -r /dev/kvm && test -w /dev/kvm
@@ -86,6 +92,7 @@ fi
 		-kernel "$out/arch/x86/boot/bzImage" -initrd "$out/initramfs.cpio.gz" \
 		-append "console=ttyS0 panic=-1 oops=panic" \
 		-drive "file=$out/gcov.tar,format=raw,if=virtio" \
+		-drive "file=$out/zeros.img,format=raw,if=virtio,readonly=on" \
 		< /dev/null 2>&1 || true
 } | tr -d '\r' > "$out/console.log"
 
