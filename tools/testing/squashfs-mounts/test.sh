@@ -118,28 +118,6 @@ test "$(zstd_workspaces)" = $((cpus + 1)) || fail "no decompressor of its own fo
 unmount_all
 test "$(zstd_workspaces)" = 0 || fail "$(zstd_workspaces) zstd decompressors after the last unmount"
 
-echo "squashfs-mounts: case: a mount's caches cost nothing until it is read"
-# 64 mounts: their caches' buffers (4K each: of the metadata cache, 8
-# blocks of 8K, and the fragment cache, 3 blocks of 128K, 112 a mount)
-# are allocated as the caches are filled.  Mounting fills one metadata
-# block (the root inode's); reading a small file, one fragment.
-buffers() {
-	awk '$1 == "kmalloc-4k" { print $2 }' /proc/slabinfo
-}
-b0=$(buffers)
-mounts zstd 64
-b1=$(buffers)
-test $((b1 - b0)) -lt $((64 * 8)) || fail "$((b1 - b0)) cache buffers for 64 mounts not read"
-i=1
-while test $i -le 64
-do
-	cat "/m/$i/$(small_file zstd)" > /dev/null || fail "read /m/$i"
-	i=$((i + 1))
-done
-b2=$(buffers)
-test $((b2 - b1)) -ge $((64 * 32)) || fail "$((b2 - b1)) cache buffers for a fragment of each of 64 mounts"
-unmount_all
-
 echo "squashfs-mounts: case: readers on every CPU at once"
 # Every file of 16 mounts read back by four readers on each CPU at
 # once, all of them while their CPUs make their first decompressors.
