@@ -100,6 +100,27 @@ static void squashfs_cache_wake_block(struct squashfs_cache *cache, u64 block)
 }
 
 /*
+ * An entry's buffers are allocated the first time it is filled, not
+ * when the cache is made: a mount's caches cost nothing until it is
+ * read (on a system of many mounts, most are hardly ever read).  The
+ * entry being filled is the filler's alone.
+ */
+static int squashfs_cache_entry_buffers(struct squashfs_cache *cache,
+	struct squashfs_cache_entry *entry)
+{
+	int i;
+
+	for (i = 0; i < cache->pages; i++) {
+		if (entry->data[i] == NULL) {
+			entry->data[i] = kmalloc(PAGE_SIZE, GFP_KERNEL);
+			if (entry->data[i] == NULL)
+				return -ENOMEM;
+		}
+	}
+	return 0;
+}
+
+/*
  * Look-up block in cache, and increment usage count.  If not in cache, read
  * and decompress it from disk.
  *
@@ -196,8 +217,12 @@ struct squashfs_cache_entry *squashfs_cache_get(struct super_block *sb,
 			if (wake_block)
 				squashfs_cache_wake_block(cache, block);
 
-			entry->length = squashfs_read_data(sb, block, length,
-				&entry->next_index, entry->actor);
+			entry->length = squashfs_cache_entry_buffers(cache,
+								      entry);
+			if (entry->length == 0)
+				entry->length = squashfs_read_data(sb, block,
+					length, &entry->next_index,
+					entry->actor);
 
 			spin_lock(&cache->lock);
 
@@ -330,12 +355,13 @@ void squashfs_cache_delete(struct squashfs_cache *cache)
 /*
  * Initialise cache allocating the specified number of entries, each of
  * size block_size.  To avoid vmalloc fragmentation issues each entry
- * is allocated as a sequence of kmalloced PAGE_SIZE buffers.
+ * is allocated as a sequence of kmalloced PAGE_SIZE buffers, when it is
+ * first filled (squashfs_cache_entry_buffers()).
  */
 struct squashfs_cache *squashfs_cache_init(char *name, int entries,
 	int block_size)
 {
-	int i, j;
+	int i;
 	struct squashfs_cache *cache;
 
 	if (entries == 0)
@@ -375,14 +401,6 @@ struct squashfs_cache *squashfs_cache_init(char *name, int entries,
 		if (entry->data == NULL) {
 			ERROR("Failed to allocate %s cache entry\n", name);
 			goto cleanup;
-		}
-
-		for (j = 0; j < cache->pages; j++) {
-			entry->data[j] = kmalloc(PAGE_SIZE, GFP_KERNEL);
-			if (entry->data[j] == NULL) {
-				ERROR("Failed to allocate %s buffer\n", name);
-				goto cleanup;
-			}
 		}
 
 		entry->actor = squashfs_page_actor_init(entry->data,
