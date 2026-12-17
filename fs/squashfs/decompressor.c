@@ -120,7 +120,13 @@ static void *get_comp_opts(struct super_block *sb, unsigned short flags)
 
 out:
 	kfree(actor);
-	kfree(buffer);
+	if (IS_ERR(comp_opts)) {
+		kfree(buffer);
+	} else {
+		/* For create(): shared decompressors compare them. */
+		msblk->comp_opts_disk = buffer;
+		msblk->comp_opts_disk_len = length;
+	}
 	return comp_opts;
 }
 
@@ -137,5 +143,8 @@ void *squashfs_decompressor_setup(struct super_block *sb, unsigned short flags)
 	if (IS_ERR(stream))
 		kfree(comp_opts);
 
+	kfree(msblk->comp_opts_disk);
+	msblk->comp_opts_disk = NULL;
+	msblk->comp_opts_disk_len = 0;
 	return stream;
 }

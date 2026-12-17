@@ -55,7 +55,19 @@ image() { # NAME DIR MKSQUASHFS-OPTIONS...
 	mksquashfs "$dir" "$out/initramfs/img/$name.sqfs" -noappend -all-root -quiet -no-progress "$@" > /dev/null
 	(cd "$dir" && find . -type f | LC_ALL=C sort | xargs sha256sum) > "$out/initramfs/img/$name.sha256"
 }
+# The same files with other compressors, block sizes and options: each
+# of these has decompressors of its own.
 image zstd "$src/fs/squashfs" -comp zstd
+image zstd64k "$src/fs/squashfs" -comp zstd -b 65536
+image xz "$src/fs/squashfs" -comp xz
+image xzdict "$src/fs/squashfs" -comp xz -Xdict-size 50%
+image gzip "$src/fs/squashfs" -comp gzip
+image zstd1m "$src/fs/squashfs" -comp zstd -b 1M
+# And a copy of zstd's with its first data block (just past the 96 bytes
+# of the superblock) zeroed: that block doesn't decompress.
+cp "$out/initramfs/img/zstd.sqfs" "$out/initramfs/img/corrupt.sqfs"
+cp "$out/initramfs/img/zstd.sha256" "$out/initramfs/img/corrupt.sha256"
+dd if=/dev/zero of="$out/initramfs/img/corrupt.sqfs" bs=1 seek=96 count=64 conv=notrunc status=none
 (cd "$out/initramfs" && find . | cpio -o -H newc --quiet | gzip -1) > "$out/initramfs.cpio.gz"
 
 # The disk test.sh leaves the coverage on (a tar archive), if any.
@@ -87,7 +99,8 @@ then
 	echo "squashfs-mounts: the kernel reported the above ($out/console.log)" >&2
 	exit 1
 fi
-if grep -q '^squashfs-mounts: ok$' "$out/console.log"
+# (The kernel's messages may break into test.sh's lines.)
+if grep -q 'squashfs-mounts: ok' "$out/console.log" && ! grep -q 'squashfs-mounts: FAIL' "$out/console.log"
 then
 	echo "squashfs-mounts: ok"
 	exit 0

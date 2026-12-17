@@ -559,6 +559,8 @@ static int squashfs_init_fs_context(struct fs_context *fc)
 	opts->thread_ops = &squashfs_decompressor_multi;
 #elif defined(CONFIG_SQUASHFS_DECOMP_MULTI_PERCPU)
 	opts->thread_ops = &squashfs_decompressor_percpu;
+#elif defined(CONFIG_SQUASHFS_DECOMP_SHARED)
+	opts->thread_ops = &squashfs_decompressor_shared;
 #else
 #error "fail: unknown squashfs decompression thread mode?"
 #endif

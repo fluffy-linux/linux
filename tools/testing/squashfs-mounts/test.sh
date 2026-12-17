@@ -53,6 +53,7 @@ fail_under() {
 	echo 1 > $d/interval
 	echo 100 > $d/probability
 	echo 1 > $d/times
+	echo 0 > $d/verbose
 }
 
 # A file of IMAGE's that is not a whole number of blocks: its end is a
@@ -61,10 +62,163 @@ small_file() {
 	awk '{ print $2; exit }' "/img/$1.sha256"
 }
 
+# mounts IMAGE N: IMAGE mounted N times, on /m/1 ... /m/N, by a task on
+# CPU 0 (which decompresses the tables a mount reads); each mount is a
+# loop device and a superblock of its own.
+mounts() {
+	i=1
+	while test $i -le $2
+	do
+		mkdir -p /m/$i
+		taskset -c 0 mount -o loop,ro -t squashfs "/img/$1.sqfs" /m/$i || fail "mount $1 on /m/$i"
+		i=$((i + 1))
+	done
+}
+
+unmount_all() {
+	for d in /m/*
+	do
+		umount "$d" && rmdir "$d"
+	done
+}
+
+# zstd_workspaces: the zstd decompressors there are (vmalloc()ed).
+zstd_workspaces() {
+	grep -c zstd_init /proc/vmallocinfo
+}
+
+cpus=$(nproc)
+test $cpus -gt 1 || fail "one CPU"
+
 echo "squashfs-mounts: case: every file reads back"
-mount -o loop,ro -t squashfs /img/zstd.sqfs /m || fail "mount"
-check /m zstd
+for i in zstd zstd64k zstd1m xz xzdict gzip
+do
+	mount -o loop,ro -t squashfs /img/$i.sqfs /m || fail "mount $i"
+	check /m $i
+	umount /m
+done
+
+echo "squashfs-mounts: case: mounts share each CPU's decompressor"
+# 64 mounts of one image, each read on a CPU of its own (mounts I with
+# I <= CPUS by CPU I - 1): one decompressor per CPU, not per mount.
+# Another block size has its own; all go with the last mount.
+test "$(zstd_workspaces)" = 0 || fail "zstd decompressors before any mount"
+mounts zstd 64
+test "$(zstd_workspaces)" = 1 || fail "$(zstd_workspaces) zstd decompressors after 64 mounts by one CPU"
+i=1
+while test $i -le $cpus
+do
+	taskset -c $((i - 1)) cat "/m/$i/$(small_file zstd)" > /dev/null || fail "read on CPU $((i - 1))"
+	i=$((i + 1))
+done
+test "$(zstd_workspaces)" = $cpus || fail "$(zstd_workspaces) zstd decompressors for $cpus CPUs and 64 mounts"
+mkdir -p /m/64k
+mount -o loop,ro -t squashfs /img/zstd64k.sqfs /m/64k || fail "mount zstd64k"
+test "$(zstd_workspaces)" = $((cpus + 1)) || fail "no decompressor of its own for another block size"
+unmount_all
+test "$(zstd_workspaces)" = 0 || fail "$(zstd_workspaces) zstd decompressors after the last unmount"
+
+echo "squashfs-mounts: case: readers on every CPU at once"
+# Every file of 16 mounts read back by four readers on each CPU at
+# once, all of them while their CPUs make their first decompressors.
+mounts zstd 16
+c=0
+while test $c -lt $cpus
+do
+	for r in 1 2 3 4
+	do
+		taskset -c $c sh -c '
+			i='$r'
+			while test $i -le 16
+			do
+				(cd /m/$i && sha256sum -c -s /img/zstd.sha256) || echo "/m/$i on CPU '$c'" >> /tmp/readers.failed
+				i=$((i + 4))
+			done' &
+	done
+	c=$((c + 1))
+done
+wait
+test -e /tmp/readers.failed && fail "files differ: $(cat /tmp/readers.failed)"
+test "$(zstd_workspaces)" = $cpus || fail "$(zstd_workspaces) zstd decompressors for $cpus CPUs"
+unmount_all
+
+echo "squashfs-mounts: case: many readers in a CPU's first decompression"
+# Sixteen readers on one CPU, each of another mount, held until all are
+# there, then let go at once: those that find the CPU with no
+# decompressor all make one, and the first to install its own is used,
+# the others' freed.  Twenty times, with fresh decompressors each time,
+# of 1 MiB blocks (the largest, and the slowest to make), and slices of
+# 50 us, so that a reader is often taken off the CPU while it makes one.
+echo HRTICK > /sys/kernel/debug/sched/features
+slice=$(cat /sys/kernel/debug/sched/base_slice_ns)
+echo 50000 > /sys/kernel/debug/sched/base_slice_ns
+round=1
+while test $round -le 20
+do
+	mounts zstd1m 16
+	rm -f /tmp/go
+	i=1
+	while test $i -le 16
+	do
+		taskset -c 1 sh -c '
+			while ! test -e /tmp/go; do :; done
+			cat /m/'$i'/'"$(small_file zstd1m)"' > /dev/null || echo "/m/'$i'" >> /tmp/readers.failed' &
+		i=$((i + 1))
+	done
+	touch /tmp/go
+	wait
+	test -e /tmp/readers.failed && fail "reads failed: $(cat /tmp/readers.failed)"
+	test "$(zstd_workspaces)" = 2 || fail "$(zstd_workspaces) zstd decompressors on 2 CPUs"
+	unmount_all
+	round=$((round + 1))
+done
+echo $slice > /sys/kernel/debug/sched/base_slice_ns
+echo NO_HRTICK > /sys/kernel/debug/sched/features
+
+echo "squashfs-mounts: case: a block that doesn't decompress"
+# corrupt's first data block: whichever file has it fails to read (EIO)
+# and the kernel says so; the others read back.
+mount -o loop,ro -t squashfs /img/corrupt.sqfs /m || fail "mount corrupt"
+if (cd /m && sha256sum -c -s /img/corrupt.sha256) 2> /dev/null
+then
+	fail "every file of corrupt read back"
+fi
+dmesg | grep -q 'zstd decompression failed, data probably corrupt' || fail "no word of the corrupt block"
 umount /m
+
+echo "squashfs-mounts: case: an allocation failure in a CPU's first decompression"
+# A fresh set of decompressors (mounted by CPU 0); a read on CPU 1, whose
+# first decompressor cannot be made, fails with -ENOMEM and no more: the
+# read after it makes it.
+mounts zstd 1
+f=$(small_file zstd)
+taskset -c 0 stat "/m/1/$f" > /dev/null || fail "stat"
+fail_under squashfs_decompress
+taskset -c 1 sh -c 'echo 1 > /proc/self/make-it-fail && exec cat "$1"' sh "/m/1/$f" > /dev/null 2>&1
+test "$(cat /sys/kernel/debug/failslab/times)" = 0 || fail "no allocation failed"
+taskset -c 1 cat "/m/1/$f" > /dev/null || fail "the read after the allocation failure failed"
+check /m/1 zstd
+unmount_all
+
+echo "squashfs-mounts: case: allocation failures while a mount sets up its decompressors"
+# A mount with no decompressors to share (the first of its kind), and
+# one whose compressor options can't be read for lack of memory: each
+# fails to mount, and the next attempt mounts.
+mkdir -p /m/1
+for f in "squashfs_decompressor_create zstd" "squashfs_xz_comp_opts xzdict"
+do
+	set -- $f
+	fail_under $1
+	if (echo 1 > /proc/self/make-it-fail && exec mount -o loop,ro -t squashfs /img/$2.sqfs /m/1) > /dev/null 2>&1
+	then
+		fail "$2 mounted under an allocation failure in $1"
+	fi
+	test "$(cat /sys/kernel/debug/failslab/times)" = 0 || fail "no allocation failed in $1"
+	mount -o loop,ro -t squashfs /img/$2.sqfs /m/1 || fail "mount $2 after an allocation failure"
+	check /m/1 $2
+	umount /m/1
+done
+rmdir /m/1
 
 echo "squashfs-mounts: case: an allocation failure in a cache fill is not kept"
 # The file's inode is read first (stat), so the read below fills a cache

@@ -2,6 +2,8 @@
 # test runs from an initramfs (busybox), its images on loop devices.
 CONFIG_64BIT=y
 CONFIG_SMP=y
+# QEMU's MP table names the boot CPU alone: the others are ACPI's.
+CONFIG_ACPI=y
 CONFIG_PRINTK=y
 CONFIG_TTY=y
 CONFIG_SERIAL_8250=y
@@ -26,6 +28,14 @@ CONFIG_MISC_FILESYSTEMS=y
 CONFIG_SQUASHFS=y
 CONFIG_SQUASHFS_FILE_DIRECT=y
 CONFIG_SQUASHFS_ZSTD=y
+CONFIG_SQUASHFS_XZ=y
+CONFIG_SQUASHFS_ZLIB=y
+CONFIG_SQUASHFS_COMPILE_DECOMP_SHARED=y
+# A task can lose its CPU anywhere it doesn't hold it, and (test.sh
+# makes the scheduler's slices short, ended by high-resolution timers)
+# does, often (a CPU's first decompressor is made so).
+CONFIG_PREEMPT=y
+CONFIG_HIGH_RES_TIMERS=y
 # Memory errors, lock order and sleeping where one must not.
 CONFIG_DEBUG_KERNEL=y
 CONFIG_KASAN=y

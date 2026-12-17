@@ -66,6 +66,10 @@ config SQUASHFS_DECOMP_MULTI_PERCPU
 	depends on SQUASHFS
 	def_bool n
 
+config SQUASHFS_DECOMP_SHARED
+	depends on SQUASHFS
+	def_bool n
+
 config SQUASHFS_CHOICE_DECOMP_BY_MOUNT
 	bool "Select the parallel decompression mode during mount"
 	depends on SQUASHFS
@@ -124,6 +128,22 @@ config SQUASHFS_COMPILE_DECOMP_MULTI_PERCPU
 	  This decompressor implementation uses a maximum of one
 	  decompressor per core.  It uses percpu variables to ensure
 	  decompression is load-balanced across the cores.
+
+config SQUASHFS_COMPILE_DECOMP_SHARED
+	bool "Use percpu decompressors shared by all mounts"
+	select SQUASHFS_DECOMP_SHARED
+	help
+	  The other modes give each mount decompressors of its own: at
+	  least one each, made when it is mounted, which on a system of
+	  many small file systems (one per package, say) is most of the
+	  memory Squashfs uses.
+
+	  Here every mount with the same compressor, block size and
+	  compressor options shares one decompressor per core, made the
+	  first time that core decompresses for any of them.  Memory for
+	  decompressors is then at most one per core that has decompressed,
+	  whatever the number of mounts, and decompression is
+	  load-balanced across the cores as with percpu decompressors.
 endchoice
 
 config SQUASHFS_MOUNT_DECOMP_THREADS
