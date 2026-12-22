@@ -81,6 +81,8 @@ static int safe_errno(int err)
 	return err;
 }
 
+static void p9_client_clunk_work(struct work_struct *work);
+
 static int apply_client_options(struct p9_client *clnt, struct fs_context *fc)
 {
 	struct v9fs_context *ctx = fc->fs_private;
@@ -878,6 +880,8 @@ struct p9_client *p9_client_create(struct fs_context *fc)
 	spin_lock_init(&clnt->lock);
 	idr_init(&clnt->fids);
 	idr_init(&clnt->reqs);
+	INIT_HLIST_HEAD(&clnt->clunk_list);
+	INIT_WORK(&clnt->clunk_work, p9_client_clunk_work);
 
 	err = apply_client_options(clnt, fc);
 	if (err)
@@ -954,6 +958,9 @@ void p9_client_destroy(struct p9_client *clnt)
 	int id;
 
 	p9_debug(P9_DEBUG_MUX, "clnt %p\n", clnt);
+
+	/* Clunks that reclaim left behind still need the transport. */
+	flush_work(&clnt->clunk_work);
 
 	if (clnt->trans_mod)
 		clnt->trans_mod->close(clnt);
@@ -1319,7 +1326,7 @@ error:
 }
 EXPORT_SYMBOL(p9_client_fsync);
 
-int p9_client_clunk(struct p9_fid *fid)
+static int __p9_client_clunk(struct p9_fid *fid)
 {
 	int err = 0;
 	struct p9_client *clnt;
@@ -1352,6 +1359,40 @@ error:
 		p9_fid_destroy(fid);
 	}
 	return err;
+}
+
+static void p9_client_clunk_work(struct work_struct *work)
+{
+	struct p9_client *clnt = container_of(work, struct p9_client, clunk_work);
+	struct hlist_node *p, *n;
+	struct hlist_head head;
+
+	spin_lock_irq(&clnt->lock);
+	hlist_move_list(&clnt->clunk_list, &head);
+	spin_unlock_irq(&clnt->lock);
+
+	hlist_for_each_safe(p, n, &head)
+		__p9_client_clunk(hlist_entry(p, struct p9_fid, dlist));
+}
+
+int p9_client_clunk(struct p9_fid *fid)
+{
+	struct p9_client *clnt = fid->clnt;
+	unsigned long flags;
+
+	/*
+	 * Memory reclaim drops dentries and with them their fids. It must not
+	 * wait for the server: the reply needs memory, and may need a task or
+	 * a lock that is stuck in or behind this very reclaim.
+	 */
+	if (!(current->flags & PF_MEMALLOC))
+		return __p9_client_clunk(fid);
+
+	spin_lock_irqsave(&clnt->lock, flags);
+	hlist_add_head(&fid->dlist, &clnt->clunk_list);
+	spin_unlock_irqrestore(&clnt->lock, flags);
+	queue_work(system_dfl_wq, &clnt->clunk_work);
+	return 0;
 }
 EXPORT_SYMBOL(p9_client_clunk);
 

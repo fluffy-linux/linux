@@ -12,6 +12,7 @@
 #include <linux/utsname.h>
 #include <linux/idr.h>
 #include <linux/tracepoint-defs.h>
+#include <linux/workqueue.h>
 
 /* Number of requests per row */
 #define P9_ROW_MAXTAG 255
@@ -92,7 +93,7 @@ struct p9_req_t {
 
 /**
  * struct p9_client - per client instance state
- * @lock: protect @fids and @reqs
+ * @lock: protect @fids, @reqs and @clunk_list
  * @msize: maximum data size negotiated by protocol
  * @proto_version: 9P protocol version to use
  * @trans_mod: module API instantiated with this client
@@ -100,6 +101,8 @@ struct p9_req_t {
  * @trans: transport instance state and API
  * @fids: All active FID handles
  * @reqs: All active requests.
+ * @clunk_list: fids that memory reclaim dropped, for @clunk_work to clunk
+ * @clunk_work: clunks the fids of @clunk_list
  * @name: node name used as client id
  *
  * The client structure is used to keep track of various per-client
@@ -132,6 +135,9 @@ struct p9_client {
 
 	struct idr fids;
 	struct idr reqs;
+
+	struct hlist_head clunk_list;
+	struct work_struct clunk_work;
 
 	char name[__NEW_UTS_LEN + 1];
 };
