@@ -4523,10 +4523,16 @@ static char *alloc_one_pg_vec_page(unsigned long order)
 	if (buffer)
 		return buffer;
 
-	/* __get_free_pages failed, fall back to vmalloc */
-	buffer = vzalloc(array_size((1 << order), PAGE_SIZE));
-	if (buffer)
-		return buffer;
+	/*
+	 * __get_free_pages failed, fall back to vmalloc. A flat vmalloc is a
+	 * kmalloc: its pages have no refcount, so they cannot be mapped to
+	 * user space, and is_vmalloc_addr() does not tell them apart.
+	 */
+	if (!IS_ENABLED(CONFIG_VMALLOC_FLAT)) {
+		buffer = vzalloc(array_size((1 << order), PAGE_SIZE));
+		if (buffer)
+			return buffer;
+	}
 
 	/* vmalloc failed, lets dig into swap here */
 	gfp_flags &= ~__GFP_NORETRY;
