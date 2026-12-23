@@ -1984,6 +1984,43 @@ static ssize_t debug_stat_show(struct device *dev,
 	return ret;
 }
 
+#if defined(CONFIG_VMALLOC_FLAT) && defined(CONFIG_CONTIG_ALLOC)
+/*
+ * A flat vmalloc is one block of the buddy allocator, whose largest (4 MiB
+ * with 4 KiB pages) holds the table of a 1 GiB device only.
+ */
+static struct zram_table_entry *zram_table_alloc(unsigned long num_pages)
+{
+	size_t size = array_size(num_pages, sizeof(struct zram_table_entry));
+	struct page *pages;
+
+	pages = alloc_contig_pages(DIV_ROUND_UP(size, PAGE_SIZE),
+				   GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN,
+				   numa_mem_id(), NULL);
+	return pages ? page_address(pages) : NULL;
+}
+
+static void zram_table_free(struct zram_table_entry *table,
+			    unsigned long num_pages)
+{
+	size_t size = array_size(num_pages, sizeof(*table));
+
+	free_contig_range(page_to_pfn(virt_to_page(table)),
+			  DIV_ROUND_UP(size, PAGE_SIZE));
+}
+#else
+static struct zram_table_entry *zram_table_alloc(unsigned long num_pages)
+{
+	return vzalloc(array_size(num_pages, sizeof(struct zram_table_entry)));
+}
+
+static void zram_table_free(struct zram_table_entry *table,
+			    unsigned long num_pages)
+{
+	vfree(table);
+}
+#endif
+
 static void zram_meta_free(struct zram *zram, u64 disksize)
 {
 	unsigned long num_pages = disksize >> PAGE_SHIFT;
@@ -1997,7 +2034,7 @@ static void zram_meta_free(struct zram *zram, u64 disksize)
 		slot_free(zram, index);
 
 	zs_destroy_pool(zram->mem_pool);
-	vfree(zram->table);
+	zram_table_free(zram->table, num_pages);
 	zram->table = NULL;
 	lockdep_unregister_key(&zram->table_lock_key);
 }
@@ -2007,13 +2044,13 @@ static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 	unsigned long num_pages;
 
 	num_pages = disksize >> PAGE_SHIFT;
-	zram->table = vzalloc(array_size(num_pages, sizeof(*zram->table)));
+	zram->table = zram_table_alloc(num_pages);
 	if (!zram->table)
 		return false;
 
 	zram->mem_pool = zs_create_pool(zram->disk->disk_name);
 	if (!zram->mem_pool) {
-		vfree(zram->table);
+		zram_table_free(zram->table, num_pages);
 		zram->table = NULL;
 		return false;
 	}
