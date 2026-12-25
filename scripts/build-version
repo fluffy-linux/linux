@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/sw/bash/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 
 prev_ver=$(cat .version 2>/dev/null) &&

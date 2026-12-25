@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/sw/bash/bin/bash
 #
 #	Output a simple RPM spec file.
 #	This version assumes a minimum of RPM 4.13

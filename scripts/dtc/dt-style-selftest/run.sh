@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/sw/bash/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Run dt-check-style against fixtures under good/ and bad/.
