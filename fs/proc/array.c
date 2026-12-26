@@ -95,6 +95,9 @@
 #include <linux/mmu_context.h>
 
 #include <asm/processor.h>
+#ifdef CONFIG_WASM
+#include <asm/prog.h>
+#endif
 #include "internal.h"
 
 /*

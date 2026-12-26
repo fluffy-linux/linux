@@ -93,6 +93,31 @@ kw_resume:
 	end_function
 #endif
 
+#ifdef CONFIG_BINFMT_WASM
+/*
+ * kw_prog_fault(): the WebAssembly program of the running task trapped,
+ * which took the task's Wasm stack with it. Called by the host on a fresh
+ * one (JSPI "promising" export); no other task ran since, so `current` is
+ * still the task. Never returns (traps.c).
+ */
+.functype __kw_prog_fault() -> ()
+.globl kw_prog_fault
+kw_prog_fault:
+	.functype kw_prog_fault() -> ()
+
+	global.get current
+	iLONG.const zeroptr+TASK_STRUCT_STACK
+	iLONG.add
+	iLONG.load 0
+	iLONG.const zeroptr+THREAD_STACK_START
+	iLONG.add
+	global.set __stack_pointer
+
+	call __kw_prog_fault
+	unreachable
+	end_function
+#endif
+
 #ifdef CONFIG_SMP
 /*
  * kw_secondary_entry(idle): entry point of a secondary CPU, called by the

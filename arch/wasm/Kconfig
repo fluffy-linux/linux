@@ -77,6 +77,16 @@ config SMP
 config KW_PARK
 	def_bool y
 
+# Programs in WebAssembly beside those in arm64 code.
+config BINFMT_WASM
+	bool "Programs that are WebAssembly modules"
+	depends on !SMP
+	default y
+	help
+	  execve() of a WebAssembly module: the host's engine runs it, on its
+	  task's own stack and in a memory of its own, and its system calls
+	  are calls of this kernel (arch/wasm/kernel/binfmt_wasm.c).
+
 config 64BIT
 	def_bool y
 

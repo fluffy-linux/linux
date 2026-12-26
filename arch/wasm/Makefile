@@ -34,7 +34,8 @@ endif
 # The module exports only what the host reads (unkernel's js/core): the
 # entry points and the function table, which kwemu's JIT fills, and the
 # addresses of wasm_host_irqs, linux_banner, _end and kw_prof. The rest
-# depends on the build: the other CPUs' entry points (SMP), the flag that
+# depends on the build: what WebAssembly programs call (BINFMT_WASM), the
+# other CPUs' entry points (SMP), the flag that
 # guards the data segments of a shared memory, and the counters of a kwemu
 # built with stats. kw_abi_version is for the build tools, which read the
 # number it returns from the module.
@@ -42,6 +43,10 @@ LDFLAGS_vmlinux += --export-table
 LDFLAGS_vmlinux += --export=_start --export=ret_from_fork --export=kw_resume
 LDFLAGS_vmlinux += --export=wasm_host_irqs --export=linux_banner
 LDFLAGS_vmlinux += --export=_end --export=kw_prof
+LDFLAGS_vmlinux += --export-if-defined=kw_prog_syscall
+LDFLAGS_vmlinux += --export-if-defined=kw_prog_poll
+LDFLAGS_vmlinux += --export-if-defined=kw_prog_fault
+LDFLAGS_vmlinux += --export-if-defined=kw_prog_registers
 LDFLAGS_vmlinux += --export-if-defined=kw_secondary_entry
 LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
 LDFLAGS_vmlinux += --export-if-defined=__wasm_init_memory_flag

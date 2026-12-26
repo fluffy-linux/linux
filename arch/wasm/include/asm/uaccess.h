@@ -6,13 +6,17 @@
 /*
  * User memory is not addressable by the kernel: every access walks the
  * current task's page tables in software (arch/wasm/mm/uaccess.c), faulting
- * pages in through handle_mm_fault() like a hardware page fault would.
+ * pages in through handle_mm_fault() like a hardware page fault would. The
+ * memory of a WebAssembly program (asm/prog.h) is not even the kernel's:
+ * raw_copy_*_user() has the host's shim copy.
  */
 
 #include <linux/compiler.h>
+#include <linux/sched.h>
 #include <linux/types.h>
 #include <linux/unaligned.h>
 #include <asm/errno.h>
+#include <asm/prog.h>
 
 unsigned long raw_copy_from_user(void *to, const void __user *from,
 				 unsigned long n);
@@ -39,7 +43,7 @@ void *kw_user_addr(const void __user *uaddr, size_t len, bool write);
  */
 static inline int __get_user_fn(size_t size, const void __user *from, void *to)
 {
-	if (likely(!((unsigned long)from & (size - 1)))) {
+	if (likely(!((unsigned long)from & (size - 1))) && !kw_prog(current->mm)) {
 		const void *p = kw_user_addr(from, size, false);
 
 		if (unlikely(!p))
@@ -65,7 +69,7 @@ static inline int __get_user_fn(size_t size, const void __user *from, void *to)
 
 static inline int __put_user_fn(size_t size, void __user *to, void *from)
 {
-	if (likely(!((unsigned long)to & (size - 1)))) {
+	if (likely(!((unsigned long)to & (size - 1))) && !kw_prog(current->mm)) {
 		void *p = kw_user_addr(to, size, true);
 
 		if (unlikely(!p))

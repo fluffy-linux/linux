@@ -3,6 +3,7 @@
  * User mode: the "return to user" path of every user task is a loop around
  * kw_run(), which executes arm64 user code until it traps back into the
  * kernel (syscall, page fault, illegal instruction, budget/interrupt).
+ * A WebAssembly program (prog.c) calls the kernel itself instead.
  */
 
 #include <linux/entry-common.h>
@@ -21,6 +22,7 @@
 #include <asm/kwcpu.h>
 #include <asm/kwprof.h>
 #include <asm/park.h>
+#include <asm/progs.h>
 #include <asm/syscall.h>
 #include <asm/time.h>
 #include <asm/tlbflush.h>
@@ -151,7 +153,8 @@ asmlinkage long __wasm_sys_ni_syscall(const struct pt_regs *__unused)
 	return sys_ni_syscall();
 }
 
-static void do_syscall(struct pt_regs *regs)
+/* The system call in regs, without what follows it on the way back to user mode. @prog: a WebAssembly program's. */
+static __always_inline void do_syscall_enter(struct pt_regs *regs, bool prog)
 {
 	/* The low 32 bits, as arm64's el0_svc_common() takes an int. */
 	long nr = (int)regs->user.x[8];
@@ -171,7 +174,7 @@ static void do_syscall(struct pt_regs *regs)
 
 	/* False: skip the call and keep x0 (a tracer or seccomp may have set it). */
 	if (syscall_enter_from_user_mode_randomize_stack(regs, &nr) &&
-	    nr != NO_SYSCALL) {
+	    nr != NO_SYSCALL && !(prog && kw_prog_syscall_differs(regs, nr))) {
 		if (nr >= 0 && nr < NR_syscalls) {
 			nr = array_index_nospec(nr, NR_syscalls);
 			regs->user.x[0] = ((syscall_t)sys_call_table[nr])(regs);
@@ -179,7 +182,11 @@ static void do_syscall(struct pt_regs *regs)
 			regs->user.x[0] = -ENOSYS;
 		}
 	}
+}
 
+static void do_syscall(struct pt_regs *regs)
+{
+	do_syscall_enter(regs, false);
 	syscall_exit_to_user_mode(regs);
 }
 
@@ -237,10 +244,66 @@ static u64 do_user_interrupt(struct pt_regs *regs)
 	kw_prof_user_tick();
 	irqentry_exit_to_user_mode(regs);
 
-	if (yield && IS_ENABLED(CONFIG_SMP))
+	if (IS_ENABLED(CONFIG_SMP) && (yield || kw_prog_mail_due(raw_smp_processor_id())))
 		kw_yield_now();
 	return took ? 0 : now;
 }
+
+/* A budget of 0 ends the next kw_run() at once (KW_EV_BUDGET). */
+static void kw_charge_entry(struct kw_cpu *cpu)
+{
+	cpu->budget -= min(cpu->budget, KW_ENTRY_COST);
+}
+
+/* The slice ended: interrupts, the host's turn, a reschedule, signals; then the next slice. */
+void kw_slice_end(struct pt_regs *regs)
+{
+	struct kw_cpu *cpu = wasm_kw_cpu;
+	unsigned long switches = current->nvcsw + current->nivcsw;
+	u64 now = do_user_interrupt(regs);
+
+	/* Another task's slice may have run meanwhile: not measured across the refill. */
+	this_cpu_ptr(&kw_slice)->measuring = false;
+	cpu->budget = KW_SLICE;
+	/*
+	 * Its clock reading, unless it took an interrupt or this task was
+	 * switched out meanwhile (kw_slice_cut() also reads anew after a
+	 * recut was asked for).
+	 */
+	kw_slice_cut(cpu, current->nvcsw + current->nivcsw == switches ? now : 0);
+}
+
+#ifdef CONFIG_BINFMT_WASM
+/* What a WebAssembly program (prog.c) uses of all this: its system calls are charged to the slice too, */
+void kw_syscall_enter(struct pt_regs *regs)
+{
+	kw_charge_entry(wasm_kw_cpu);
+	do_syscall_enter(regs, true);
+}
+
+void kw_syscall(struct pt_regs *regs)
+{
+	kw_syscall_enter(regs);
+	syscall_exit_to_user_mode(regs);
+	regs->cause = PT_CAUSE_NONE;
+}
+
+static bool kw_irq_word_set(void)
+{
+#ifdef CONFIG_SMP
+	return kw_irq_pending();
+#else
+	return READ_ONCE(wasm_host_irqs);
+#endif
+}
+
+/* and end it, as kw_run() would at once. */
+void kw_slice_check(struct pt_regs *regs)
+{
+	if (!wasm_kw_cpu->budget || kw_irq_word_set())
+		kw_slice_end(regs);
+}
+#endif
 
 void __noreturn user_mode_loop(struct pt_regs *regs)
 {
@@ -251,6 +314,10 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
 		u64 prof_rest, step_rest = 0;
 		bool prof, step;
 
+		if (kw_prog(current->mm)) {
+			kw_prog_run(regs);
+			continue;
+		}
 		regs->cause = PT_CAUSE_NONE;
 
 		/*
@@ -332,9 +399,8 @@ resume:
 			}
 		}
 
-		/* A budget of 0 ends the next kw_run() at once (KW_EV_BUDGET). */
 		if (ev == KW_EV_SYSCALL || ev == KW_EV_FAULT)
-			cpu->budget -= min(cpu->budget, KW_ENTRY_COST);
+			kw_charge_entry(cpu);
 
 		switch (ev) {
 		case KW_EV_SYSCALL:
@@ -353,21 +419,9 @@ resume:
 			do_user_trap(regs, SIGBUS, BUS_ADRALN, cpu->ev.addr);
 			break;
 		case KW_EV_BUDGET:
-		case KW_EV_INTERRUPT: {
-			unsigned long switches = current->nvcsw + current->nivcsw;
-			u64 now = do_user_interrupt(regs);
-
-			/* Another task's slice may have run meanwhile: not measured across the refill. */
-			this_cpu_ptr(&kw_slice)->measuring = false;
-			cpu->budget = KW_SLICE;
-			/*
-			 * Its clock reading, unless it took an interrupt or this
-			 * task was switched out meanwhile (kw_slice_cut() also
-			 * reads anew after a recut was asked for).
-			 */
-			kw_slice_cut(cpu, current->nvcsw + current->nivcsw == switches ? now : 0);
+		case KW_EV_INTERRUPT:
+			kw_slice_end(regs);
 			break;
-		}
 		default:
 			do_user_trap(regs, SIGILL, ILL_ILLTRP, regs->user.pc);
 			break;

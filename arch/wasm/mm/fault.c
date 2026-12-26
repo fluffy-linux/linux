@@ -313,6 +313,8 @@ unsigned long raw_copy_from_user(void *to, const void __user *from,
 {
 	unsigned long addr = (unsigned long)from;
 
+	if (kw_prog(current->mm))
+		return wasm_prog_copy_from(kw_prog(current->mm), to, from, n);
 	while (n) {
 		unsigned long len = chunk_len(addr, n);
 		void *p = kw_user_addr((void __user *)addr, len, false);
@@ -333,6 +335,8 @@ unsigned long raw_copy_to_user(void __user *to, const void *from,
 {
 	unsigned long addr = (unsigned long)to;
 
+	if (kw_prog(current->mm))
+		return wasm_prog_copy_to(kw_prog(current->mm), to, from, n);
 	while (n) {
 		unsigned long len = chunk_len(addr, n);
 		void *p = kw_user_addr((void __user *)addr, len, true);
@@ -352,6 +356,8 @@ unsigned long __clear_user(void __user *to, unsigned long n)
 {
 	unsigned long addr = (unsigned long)to;
 
+	if (kw_prog(current->mm))
+		return wasm_prog_clear(kw_prog(current->mm), to, n);
 	while (n) {
 		unsigned long len = chunk_len(addr, n);
 		void *p = kw_user_addr((void __user *)addr, len, true);

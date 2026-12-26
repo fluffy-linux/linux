@@ -132,6 +132,7 @@
 #include <asm/kw_emu.h>
 #include <asm/kwcpu.h>
 #include <asm/park.h>
+#include <asm/progs.h>
 #include <asm/smp.h>
 #include <asm/wasi.h>
 #include <asm/wasm.h>
@@ -642,6 +643,25 @@ static void kw_park_settle_work(unsigned long deadline)
 	/* This never fails the cycle: the phase that follows names a blocker. */
 }
 
+/*
+ * A WebAssembly program is on its task's Wasm stack and in the host for as
+ * long as it runs, so no wait would help: refuse the cycle at once, naming
+ * the task. (One that starts during a cycle fails it at the deadline.)
+ */
+static bool kw_park_refused(void)
+{
+	struct task_struct *g, *t;
+
+	guard(rcu)();
+	for_each_process_thread(g, t) {
+		if (kw_prog(t->mm)) {
+			kw_park_record(t);
+			return true;
+		}
+	}
+	return false;
+}
+
 static void kw_park_cycle(void)
 {
 	unsigned long deadline;
@@ -649,6 +669,9 @@ static void kw_park_cycle(void)
 	/* A CPU that comes up later would find no state to resume in the snapshot. */
 	kw_smp_bringup_sync();
 	kw_park_drop_us = 0;
+	kw_park_t0 = ktime_get_ns();
+	if (kw_park_refused())
+		goto abort;
 	if (kw_park_drop) {
 		/* While everything runs, as sync(2): dirty pages cannot be dropped. */
 		kw_park_t0 = ktime_get_ns();
@@ -1118,6 +1141,7 @@ asmlinkage void __noreturn __kw_resume(void)
 
 	kw_host_reset(wasm_kw_cpu);
 	kw_irq_words_reset();
+	kw_progs_reset();
 	kw_stack_drops_reset();
 	memset(kw_park_slots, 0, sizeof(kw_park_slots));
 	cpumask_clear(&kw_park_back);

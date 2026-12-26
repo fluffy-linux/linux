@@ -2,6 +2,7 @@
 
 extra-y += vmlinux.lds
 
+obj-$(CONFIG_BINFMT_WASM) += binfmt_wasm.o prog.o
 obj-y += cpu.o
 obj-y += entry.o
 obj-y += head.o

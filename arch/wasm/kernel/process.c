@@ -27,6 +27,7 @@
 #include <asm/kw_emu.h>
 #include <asm/kwcpu.h>
 #include <asm/park.h>
+#include <asm/progs.h>
 #include <asm/wasm.h>
 
 #ifdef CONFIG_SMP
@@ -427,17 +428,30 @@ asmlinkage void __ret_from_fork(struct task_struct *prev)
 		current->thread.fn = NULL;
 	}
 
+#ifdef CONFIG_BINFMT_WASM
+	/* fork's child in WebAssembly is at rest, and ends its system call when it is on its stack again (prog.c). */
+	if (current->thread.prog_parts) {
+		local_irq_disable();
+		user_mode_loop(regs);
+	}
+#endif
 	syscall_exit_to_user_mode(regs);
 	user_mode_loop(regs);
 }
 
 void flush_thread(void)
 {
+#ifdef CONFIG_BINFMT_WASM
+	current->thread.prog_parts = 0;
+	current->thread.prog_depth = 0;
+	current->thread.prog_fault = 0;
+#endif
 }
 
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 {
 	struct pt_regs *childregs = task_pt_regs(p);
+	int err = 0;
 
 	task_thread_info(p)->flags |= _TIF_NEVER_RUN;
 
@@ -456,9 +470,14 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 			childregs->user.tpidr_el0 = args->tls;
 		p->thread.fn = NULL;
 		p->thread.fn_arg = NULL;
+		if (kw_prog(current->mm))
+			err = kw_prog_clone(p, args);
 	}
 	childregs->kernel = 0;
 	childregs->cause = PT_CAUSE_NONE;
+#ifdef CONFIG_BINFMT_WASM
+	p->thread.prog_depth = 0;
+#endif
 	p->thread.park_fn = NULL;
 	p->thread.park_arg = NULL;
 	p->thread.park_state = KW_PARK_NONE;
@@ -476,7 +495,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	p->cpus_ptr = &p->cpus_mask;
 #endif
 
-	return 0;
+	return err;
 }
 
 /*

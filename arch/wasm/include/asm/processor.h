@@ -47,6 +47,9 @@ void kw_cpu_relax(void);
 void kw_cond_resched_poll(void);
 #define arch_cond_resched_poll kw_cond_resched_poll
 
+/* So deep can a WebAssembly program's signal handlers lie on top of each other when it leaves its stack. */
+#define KW_PROG_PARTS	16
+
 struct thread_struct {
 	int (*fn)(void *);	/* kernel thread entry (until first run) */
 	void *fn_arg;
@@ -54,6 +57,15 @@ struct thread_struct {
 	int (*park_fn)(void *);	/* kernel thread: re-enters its loop */
 	void *park_arg;
 	int park_state;		/* KW_PARK_* (asm/park.h) */
+#ifdef CONFIG_BINFMT_WASM
+	/* A WebAssembly program at rest (kernel/prog.c): where the frames of its parts are, the innermost one's first. */
+	int prog_parts;
+	u32 prog_part[KW_PROG_PARTS];
+	/* So many parts of it are on the task's Wasm stack, which stays on its CPU while there are any. */
+	int prog_depth;
+	/* The signal of a trap, after which nothing of it is left. */
+	int prog_fault;
+#endif
 #ifdef CONFIG_SMP
 	/* The CPU whose host thread holds the task's wasm stack (process.c). */
 	int stack_cpu;
