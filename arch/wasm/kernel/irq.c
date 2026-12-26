@@ -16,6 +16,9 @@
 #include <linux/interrupt.h>
 #include <linux/sched.h>
 #include <linux/atomic.h>
+#include <linux/moduleparam.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 #include <linux/export.h>
 #include <asm/irq.h>
 #include <asm/irq_regs.h>
@@ -46,6 +49,8 @@ static struct {
 	u32 pending;
 } __aligned(KW_IRQ_WORD_ALIGN) kw_irq_words[NR_CPUS];
 
+static DEFINE_PER_CPU(u64, kw_idle_raised);
+
 u32 *kw_irq_word_of(int cpu)
 {
 	return cpu ? &kw_irq_words[cpu].pending : &wasm_host_irqs;
@@ -55,6 +60,9 @@ void kw_irq_raise(int cpu, u32 bits)
 {
 	u32 *word = kw_irq_word_of(cpu);
 
+	/* (For kw_idle_slept(): the first since it went idle.) */
+	if (!READ_ONCE(per_cpu(kw_idle_raised, cpu)))
+		WRITE_ONCE(per_cpu(kw_idle_raised, cpu), wasm_cpu_clock_get_monotonic());
 	atomic_or(bits, (atomic_t *)word);
 	/* Ends an idle wait: memory.atomic.wait32 there, Atomics.waitAsync on CPU 0. */
 	__builtin_wasm_memory_atomic_notify((int *)word, ~0U);
@@ -302,6 +310,130 @@ static void kw_idle(long long timeout)
 	wasm_idle(timeout);
 }
 
+#ifdef CONFIG_SMP
+/*
+ * A thread that sleeps in the host runs again 50 us after it was woken, on a
+ * busy host 300 us and more. Programs that answer each other from two CPUs, a
+ * client and its server, need a tenth of that; and when a program starts there
+ * are thousands of such answers, one after the other. So a CPU with nothing to
+ * do looks at its word for a while before it sleeps, if that would have paid
+ * lately: for twice as long after a sleep that an interrupt ended within
+ * kw_idle_spin_us=, for half as long after a longer one. (As the haltpoll
+ * governor does for a virtual CPU.) What counts is when the interrupt was
+ * raised, not when the thread ran again.
+ */
+static unsigned int kw_idle_spin_us = 50;
+core_param(kw_idle_spin_us, kw_idle_spin_us, uint, 0644);
+static DEFINE_PER_CPU(u32, kw_idle_spin_ns);
+#define KW_IDLE_SPIN_MIN	(10 * NSEC_PER_USEC)
+
+/* True if something came. */
+static bool kw_idle_spin(long long timeout)
+{
+	u64 limit = this_cpu_read(kw_idle_spin_ns), start;
+	int i;
+
+	if (timeout >= 0)
+		limit = min_t(u64, limit, timeout);
+	if (!limit)
+		return false;
+	start = wasm_cpu_clock_get_monotonic();
+	do {
+		for (i = 0; i < 100; i++)
+			if (kw_irq_pending())
+				return true;
+	} while (wasm_cpu_clock_get_monotonic() - start < limit);
+	return false;
+}
+
+/*
+ * /proc/kwidle: how long all CPUs had nothing to do at the same time, and how
+ * long it took from an interrupt to a CPU that slept until that ran.
+ */
+static atomic_t kw_idle_cpus;
+static u64 kw_idle_all_since;
+static atomic64_t kw_idle_all_ns;
+/* What ended such a time: an interrupt of the host's (by its bit), one from another CPU (which went idle while this one still slept), or a timer. */
+static u64 kw_idle_ended_ns[32], kw_idle_ended_by_timer_ns;
+struct kw_idle_stats {
+	unsigned long slept, spun, woken, late_ns, late_max;
+};
+static DEFINE_PER_CPU(struct kw_idle_stats, kw_idle_stats);
+
+static void kw_idle_enter(void)
+{
+	WRITE_ONCE(*this_cpu_ptr(&kw_idle_raised), 0);
+	if (atomic_inc_return(&kw_idle_cpus) == num_online_cpus())
+		WRITE_ONCE(kw_idle_all_since, wasm_cpu_clock_get_monotonic());
+}
+
+/* When the interrupt that ended it was raised, or now. */
+static u64 kw_idle_exit(bool slept)
+{
+	struct kw_idle_stats *s = this_cpu_ptr(&kw_idle_stats);
+	u64 now = wasm_cpu_clock_get_monotonic(), raised = READ_ONCE(*this_cpu_ptr(&kw_idle_raised));
+
+	if (atomic_dec_return(&kw_idle_cpus) == num_online_cpus() - 1) {
+		u64 ns = now - READ_ONCE(kw_idle_all_since);
+		u32 pending = kw_irq_pending();
+
+		atomic64_add(ns, &kw_idle_all_ns);
+		if (pending)
+			kw_idle_ended_ns[__ffs(pending)] += ns;
+		else
+			kw_idle_ended_by_timer_ns += ns;
+	}
+	if (!slept) {
+		s->spun++;
+		return now;
+	}
+	s->slept++;
+	if (!raised || raised >= now)
+		return now;
+	s->woken++;
+	s->late_ns += now - raised;
+	s->late_max = max(s->late_max, (unsigned long)(now - raised));
+	return raised;
+}
+
+static int kw_idle_show(struct seq_file *m, void *v)
+{
+	int cpu;
+
+	seq_printf(m, "all idle for %llu us; ended by timers: %llu", (unsigned long long)atomic64_read(&kw_idle_all_ns) / 1000, kw_idle_ended_by_timer_ns / 1000);
+	for (cpu = 0; cpu < 32; cpu++)
+		if (kw_idle_ended_ns[cpu])
+			seq_printf(m, ", interrupt %d: %llu", cpu, kw_idle_ended_ns[cpu] / 1000);
+	seq_putc(m, '\n');
+	for_each_online_cpu(cpu) {
+		struct kw_idle_stats *s = per_cpu_ptr(&kw_idle_stats, cpu);
+
+		seq_printf(m, "cpu %d: %lu sleeps, %lu times something came before; %lu woken by an interrupt, after %lu us together, at most %lu us\n",
+			   cpu, s->slept, s->spun, s->woken, s->late_ns / 1000, s->late_max / 1000);
+		s->late_max = 0;
+	}
+	return 0;
+}
+
+static int __init kw_idle_proc_init(void)
+{
+	proc_create_single("kwidle", 0444, NULL, kw_idle_show);
+	return 0;
+}
+fs_initcall(kw_idle_proc_init);
+
+static void kw_idle_slept(u64 ns)
+{
+	u32 max = READ_ONCE(kw_idle_spin_us) * NSEC_PER_USEC, spin = this_cpu_read(kw_idle_spin_ns);
+
+	if (ns < max)
+		spin = clamp_t(u32, spin * 2, KW_IDLE_SPIN_MIN, max);
+	else
+		spin = spin < 2 * KW_IDLE_SPIN_MIN ? 0 : spin / 2;
+	this_cpu_write(kw_idle_spin_ns, spin);
+}
+#endif
+
 /* Called with interrupts disabled; the generic idle loop re-enables them. */
 void arch_cpu_idle(void)
 {
@@ -338,14 +470,26 @@ void arch_cpu_idle(void)
 	kw_stack_drain();
 	if (!kw_irq_pending() && timeout != 0) {
 		__this_cpu_or(kw_slice_recut, KW_RECUT_GAP);
-		if (kw_prog_mail_due(smp_processor_id()))
+		kw_idle_enter();
+		if (kw_prog_mail_due(smp_processor_id())) {
 			kw_yield_to_host();	/* to its event loop, which takes it */
-		else if (smp_processor_id() == 0)
-			kw_idle(timeout);	/* the host's devices may wake it too */
-		else
-			/* Until an IPI (kw_irq_raise()) or the timer; no JSPI needed. */
-			__builtin_wasm_memory_atomic_wait32((int *)kw_this_irq_word(),
-							    0, timeout);
+			kw_idle_exit(false);
+		} else if (kw_idle_spin(timeout)) {
+			kw_idle_exit(false);
+		} else {
+			u64 start = wasm_cpu_clock_get_monotonic();
+
+			timeout = wasm_timer_timeout();
+			if (!timeout)
+				;	/* it is due by now */
+			else if (smp_processor_id() == 0)
+				kw_idle(timeout);	/* the host's devices may wake it too */
+			else
+				/* Until an IPI (kw_irq_raise()) or the timer; no JSPI needed. */
+				__builtin_wasm_memory_atomic_wait32((int *)kw_this_irq_word(),
+								    0, timeout);
+			kw_idle_slept(kw_idle_exit(true) - start);
+		}
 	}
 #else
 	if (!READ_ONCE(wasm_host_irqs) && timeout != 0) {
