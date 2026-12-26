@@ -226,6 +226,7 @@ enum p9_msg_t {
  * @P9L_DIRECT: disable client-side caching for this file
  * @P9L_NOWRITECACHE: disable write caching for this file
  * @P9L_LOOSE: enable loose cache consistency
+ * @P9L_FIFO: reads and writes wait for other programs, and a signal ends that
  *
  * 9P open modes differ slightly from Posix standard modes.
  * In particular, there are extra modes which specify different
@@ -251,6 +252,7 @@ enum p9_open_mode_t {
 	P9L_DIRECT = 0x2000, /* cache disabled */
 	P9L_NOWRITECACHE = 0x4000, /* no write caching  */
 	P9L_LOOSE = 0x8000, /* loose cache */
+	P9L_FIFO = 0x10000, /* interruptible */
 };
 
 /**

@@ -28,6 +28,8 @@
  * @V9FS_SYNC: disable data write cache
  * @V9FS_NDENTRY_TIMEOUT_SET: Has negative dentry timeout retention time been
  *                            overridden by negtimeout mount option
+ * @V9FS_REMOTE_FIFO: the server reads and writes FIFOs, as it does other files;
+ *                    else a FIFO connects programs of this machine alone
  *
  * Session flags reflect options selected by users at mount time
  */
@@ -43,6 +45,7 @@ enum p9_session_flags {
 	V9FS_DIRECT_IO           = 0x100,
 	V9FS_SYNC                = 0x200,
 	V9FS_NDENTRY_TIMEOUT_SET = 0x400,
+	V9FS_REMOTE_FIFO         = 0x800,
 };
 
 /**

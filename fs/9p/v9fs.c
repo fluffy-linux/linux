@@ -47,7 +47,7 @@ enum {
 	/* String options */
 	Opt_uname, Opt_remotename, Opt_cache, Opt_cachetag,
 	/* Options that take no arguments */
-	Opt_nodevmap, Opt_noxattr, Opt_directio, Opt_ignoreqv,
+	Opt_nodevmap, Opt_noxattr, Opt_directio, Opt_ignoreqv, Opt_remotefifo,
 	/* Access options */
 	Opt_access, Opt_posixacl,
 	/* Lock timeout option */
@@ -92,6 +92,7 @@ const struct fs_parameter_spec v9fs_param_spec[] = {
 	fsparam_flag	("noxattr",	Opt_noxattr),
 	fsparam_flag	("directio",	Opt_directio),
 	fsparam_flag	("ignoreqv",	Opt_ignoreqv),
+	fsparam_flag	("remotefifo",	Opt_remotefifo),
 	fsparam_string	("cache",	Opt_cache),
 	fsparam_string	("cachetag",	Opt_cachetag),
 	fsparam_string	("access",	Opt_access),
@@ -201,6 +202,8 @@ int v9fs_show_options(struct seq_file *m, struct dentry *root)
 
 	if (v9ses->flags & V9FS_IGNORE_QV)
 		seq_puts(m, ",ignoreqv");
+	if (v9ses->flags & V9FS_REMOTE_FIFO)
+		seq_puts(m, ",remotefifo");
 	if (v9ses->flags & V9FS_DIRECT_IO)
 		seq_puts(m, ",directio");
 	if (v9ses->flags & V9FS_POSIX_ACL)
@@ -289,6 +292,9 @@ int v9fs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		break;
 	case Opt_ignoreqv:
 		session_opts->flags |= V9FS_IGNORE_QV;
+		break;
+	case Opt_remotefifo:
+		session_opts->flags |= V9FS_REMOTE_FIFO;
 		break;
 	case Opt_cachetag:
 #ifdef CONFIG_9P_FSCACHE
@@ -787,6 +793,7 @@ static void __exit exit_v9fs(void)
 	v9fs_sysfs_cleanup();
 	v9fs_destroy_inode_cache();
 	unregister_filesystem(&v9fs_fs_type);
+	v9fs_fifo_exit();
 }
 
 module_init(init_v9fs)

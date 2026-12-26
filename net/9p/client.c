@@ -462,7 +462,8 @@ out_err:
 }
 
 static struct p9_req_t *
-p9_client_rpc(struct p9_client *c, int8_t type, const char *fmt, ...);
+p9_client_rpc_intr(struct p9_client *c, int8_t type, bool intr, const char *fmt, ...);
+#define p9_client_rpc(c, type, ...) p9_client_rpc_intr(c, type, false, __VA_ARGS__)
 
 /**
  * p9_client_flush - flush (cancel) a request
@@ -544,16 +545,17 @@ reterr:
 }
 
 /**
- * p9_client_rpc - issue a request and wait for a response
+ * p9_client_rpc_intr - issue a request and wait for a response
  * @c: client session
  * @type: type of request
+ * @intr: any signal ends the wait, not only a fatal one
  * @fmt: protocol format string (see protocol.c)
  *
  * Returns request structure (which client must free using p9_req_put)
  */
 
 static struct p9_req_t *
-p9_client_rpc(struct p9_client *c, int8_t type, const char *fmt, ...)
+p9_client_rpc_intr(struct p9_client *c, int8_t type, bool intr, const char *fmt, ...)
 {
 	va_list ap;
 	int sigpending, err;
@@ -578,7 +580,8 @@ p9_client_rpc(struct p9_client *c, int8_t type, const char *fmt, ...)
 	req->tc.zc = false;
 	req->rc.zc = false;
 
-	if (signal_pending(current)) {
+	/* (With @intr it stays, and ends the wait before it began.) */
+	if (signal_pending(current) && !intr) {
 		sigpending = 1;
 		clear_thread_flag(TIF_SIGPENDING);
 	} else {
@@ -595,7 +598,11 @@ p9_client_rpc(struct p9_client *c, int8_t type, const char *fmt, ...)
 	}
 again:
 	/* Wait for the response */
-	err = io_wait_event_killable(req->wq,
+	if (intr)
+		err = wait_event_interruptible(req->wq,
+				     READ_ONCE(req->status) >= REQ_STATUS_RCVD);
+	else
+		err = io_wait_event_killable(req->wq,
 				     READ_ONCE(req->status) >= REQ_STATUS_RCVD);
 
 	/* Make sure our req is coherent with regard to updates in other
@@ -1497,8 +1504,8 @@ p9_client_read_once(struct p9_fid *fid, u64 offset, struct iov_iter *to,
 				       offset, rsize);
 	} else {
 		non_zc = true;
-		req = p9_client_rpc(clnt, P9_TREAD, "dqd", fid->fid, offset,
-				    rsize);
+		req = p9_client_rpc_intr(clnt, P9_TREAD, fid->mode & P9L_FIFO,
+					 "dqd", fid->fid, offset, rsize);
 	}
 	if (IS_ERR(req)) {
 		*err = PTR_ERR(req);
@@ -1569,8 +1576,8 @@ p9_client_write(struct p9_fid *fid, u64 offset, struct iov_iter *from, int *err)
 					       rsize, P9_ZC_HDR_SZ, "dqd",
 					       fid->fid, offset, rsize);
 		} else {
-			req = p9_client_rpc(clnt, P9_TWRITE, "dqV", fid->fid,
-					    offset, rsize, from);
+			req = p9_client_rpc_intr(clnt, P9_TWRITE, fid->mode & P9L_FIFO,
+						 "dqV", fid->fid, offset, rsize, from);
 		}
 		if (IS_ERR(req)) {
 			iov_iter_revert(from, count - iov_iter_count(from));

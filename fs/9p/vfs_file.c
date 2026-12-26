@@ -11,10 +11,12 @@
 #include <linux/fs.h>
 #include <linux/filelock.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/file.h>
 #include <linux/stat.h>
 #include <linux/string.h>
 #include <linux/list.h>
+#include <linux/poll.h>
 #include <linux/pagemap.h>
 #include <linux/utsname.h>
 #include <linux/uaccess.h>
@@ -572,4 +574,110 @@ const struct file_operations v9fs_file_operations_dotl = {
 	.splice_read = v9fs_file_splice_read,
 	.splice_write = iter_file_splice_write,
 	.fsync = v9fs_file_fsync_dotl,
+};
+
+/*
+ * A FIFO with the option remotefifo.  The server reads and writes it, each time
+ * a program does and only as much as that asks for: what it leaves is there for
+ * the next one, on this machine or on the server's.
+ */
+static int v9fs_fifo_open(struct inode *inode, struct file *file)
+{
+	int err = v9fs_file_open(inode, file);
+
+	if (err)
+		return err;
+	((struct p9_fid *)file->private_data)->mode |= P9L_FIFO;
+	return stream_open(inode, file);
+}
+
+/*
+ * Would a read of it wait, or with @write a write? The server answers that to a
+ * Tread of no bytes, at offset 0 or 1: with EAGAIN if so; with another error if
+ * nobody is at the other end any more. (ERESTARTSYS is no answer: a signal came.)
+ */
+static int v9fs_fifo_asks(struct file *file, bool write)
+{
+	struct iov_iter nothing;
+	int err;
+
+	iov_iter_kvec(&nothing, ITER_DEST, NULL, 0, 0);
+	p9_client_read_once(file->private_data, write, &nothing, &err);
+	return err;
+}
+
+/* Nothing says when that changes: who waits for it asks again after 20 ms. */
+static DECLARE_WAIT_QUEUE_HEAD(v9fs_fifo_wait);
+
+static void v9fs_fifo_wake(struct work_struct *work)
+{
+	wake_up_all(&v9fs_fifo_wait);
+}
+
+static DECLARE_DELAYED_WORK(v9fs_fifo_work, v9fs_fifo_wake);
+
+void v9fs_fifo_exit(void)
+{
+	cancel_delayed_work_sync(&v9fs_fifo_work);
+}
+
+static __poll_t v9fs_fifo_poll(struct file *file, struct poll_table_struct *wait)
+{
+	__poll_t events = 0;
+	int err;
+
+	poll_wait(file, &v9fs_fifo_wait, wait);
+	if (file->f_mode & FMODE_READ) {
+		err = v9fs_fifo_asks(file, false);
+		if (err != -EAGAIN && err != -ERESTARTSYS)
+			events |= err ? EPOLLHUP : EPOLLIN | EPOLLRDNORM;
+	}
+	if (file->f_mode & FMODE_WRITE) {
+		err = v9fs_fifo_asks(file, true);
+		if (err != -EAGAIN && err != -ERESTARTSYS)
+			events |= EPOLLOUT | EPOLLWRNORM | (err ? EPOLLERR : 0);
+	}
+	if (!(events & poll_requested_events(wait)))
+		schedule_delayed_work(&v9fs_fifo_work, HZ / 50);
+	return events;
+}
+
+static ssize_t v9fs_fifo_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	struct file *file = iocb->ki_filp;
+	int err, n;
+
+	if (!iov_iter_count(to))
+		return 0;
+	if ((file->f_flags & O_NONBLOCK) && v9fs_fifo_asks(file, false) == -EAGAIN)
+		return -EAGAIN;
+	n = p9_client_read_once(file->private_data, 0, to, &err);
+	return err ?: n;
+}
+
+static ssize_t v9fs_fifo_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct file *file = iocb->ki_filp;
+	int err, n;
+
+	if (file->f_flags & O_NONBLOCK) {
+		if (v9fs_fifo_asks(file, true) == -EAGAIN)
+			return -EAGAIN;
+		/* So much it takes for certain. */
+		iov_iter_truncate(from, PIPE_BUF);
+	}
+	n = p9_client_write(file->private_data, 0, from, &err);
+	if (err == -EPIPE)
+		send_sig(SIGPIPE, current, 0);
+	return n ?: err;
+}
+
+const struct file_operations v9fs_fifo_operations_dotl = {
+	.open = v9fs_fifo_open,
+	.release = v9fs_dir_release,
+	.poll = v9fs_fifo_poll,
+	.read_iter = v9fs_fifo_read_iter,
+	.write_iter = v9fs_fifo_write_iter,
+	.splice_read = copy_splice_read,
+	.splice_write = iter_file_splice_write,
 };

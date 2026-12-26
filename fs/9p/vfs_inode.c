@@ -270,6 +270,12 @@ int v9fs_init_inode(struct v9fs_session_info *v9ses,
 
 	switch (mode & S_IFMT) {
 	case S_IFIFO:
+		if (v9fs_proto_dotl(v9ses) && (v9ses->flags & V9FS_REMOTE_FIFO)) {
+			inode->i_op = &v9fs_file_inode_operations_dotl;
+			inode->i_fop = &v9fs_fifo_operations_dotl;
+			break;
+		}
+		fallthrough;
 	case S_IFBLK:
 	case S_IFCHR:
 	case S_IFSOCK:
