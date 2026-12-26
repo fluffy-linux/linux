@@ -82,12 +82,24 @@ struct thread_struct {
 	 * (arch_stay_move_to(): exec, a wakeup on a busy CPU), 0 for none.
 	 */
 	int move_to;
+	/*
+	 * A WebAssembly program is to go on on another CPU (process.c): 1: it
+	 * is on its stack, and has to leave it first; 2: it did; 3: it is new,
+	 * and move_to has its instances (kernel/progs.c).
+	 */
+	int prog_move;
 	int (*restart_fn)(void *);
 	void *restart_arg;
 #endif
 };
 
 #define INIT_THREAD { }
+
+#if defined(CONFIG_SMP) && defined(CONFIG_BINFMT_WASM)
+/* A new thread of a WebAssembly program: a CPU that has its instances (kernel/progs.c). */
+int kw_prog_thread_cpu(struct task_struct *p);
+#define arch_fork_cpu	kw_prog_thread_cpu
+#endif
 
 __visible unsigned long wasm_memory_size(void);
 __visible unsigned long wasm_memory_grow(unsigned long delta_pages);

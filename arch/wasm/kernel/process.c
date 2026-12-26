@@ -30,6 +30,25 @@
 #include <asm/progs.h>
 #include <asm/wasm.h>
 
+/* Parts of a WebAssembly program on the task's stack, and at rest (prog.c). */
+static inline int kw_prog_depth(struct task_struct *p)
+{
+#ifdef CONFIG_BINFMT_WASM
+	return p->thread.prog_depth;
+#else
+	return 0;
+#endif
+}
+
+static inline int kw_prog_parts(struct task_struct *p)
+{
+#ifdef CONFIG_BINFMT_WASM
+	return p->thread.prog_parts;
+#else
+	return 0;
+#endif
+}
+
 #ifdef CONFIG_SMP
 /*
  * Moving tasks between CPUs. A task's wasm stack lives in the host thread
@@ -40,7 +59,8 @@
  * - a user task at the reschedule on its way to user mode
  *   (kw_exit_to_user_schedule(), called by exit_to_user_mode_loop() after
  *   a system call, a fault or an interrupt, the slice end among them): its
- *   state is all in pt_regs and task_struct;
+ *   state is all in pt_regs and task_struct (but for a WebAssembly program's
+ *   while that is on this stack: it has to leave it first, kw_prog_move());
  * - a kthread at a restart point (arch_kthread_restart_point()).
  *
  * There sched_stay_release() lets it go until it runs again. Switched in on
@@ -245,6 +265,18 @@ static void kw_stay_schedule(int dest)
 {
 	struct task_struct *p = current;
 
+	if (kw_prog_depth(p)) {
+		/* A WebAssembly program's frames are on this stack. Before it waits here for its turn, is there a CPU with nothing to do? */
+		dest = kw_prog_other_cpu(p);
+		if (dest < 0 || wasm_prog_deep()) {
+			schedule();
+			return;
+		}
+		p->thread.move_to = dest + 1;
+		p->thread.prog_move = 1;
+		clear_tsk_need_resched(p);
+		return;
+	}
 	if (!sched_stay_release(dest)) {
 		schedule();
 		return;
@@ -293,7 +325,26 @@ void kw_exit_to_user_move(void)
 	struct task_struct *p = current;
 	int dest = p->thread.move_to - 1;
 
+	if (kw_prog_depth(p)) {
+		/*
+		 * A WebAssembly program is on this stack. It leaves it for an
+		 * affinity change; not because it was woken while this CPU was
+		 * busy, for most that wake sleep again before that would pay.
+		 */
+		p->thread.move_to = 0;
+		if (!cpumask_test_cpu(smp_processor_id(), &p->cpus_mask) && !wasm_prog_deep())
+			p->thread.prog_move = 1;
+		return;
+	}
 	p->thread.move_to = 0;
+	if (p->thread.prog_move == 3) {
+		/* execve() of a WebAssembly program: that CPU has all its instances (progs.c). */
+		p->thread.prog_move = 0;
+		if (dest >= 0 && cpumask_test_cpu(dest, &p->cpus_mask) && cpu_active(dest) && idle_cpu(dest)) {
+			kw_stay_schedule(dest);
+			return;
+		}
+	}
 	if (dest >= 0) {
 		this_cpu_inc(kw_move_stats.hinted);
 		dest = single_task_running() ? -1 : kw_move_idle_cpu(p, dest);
@@ -307,6 +358,40 @@ void kw_exit_to_user_move(void)
 	}
 	kw_stay_schedule(dest);
 }
+
+#ifdef CONFIG_BINFMT_WASM
+/*
+ * A program that the kernel asked to leave its stack does so at the end of a
+ * system call or a poll (prog.c): is it still worth it? It writes its frames
+ * into its memory and builds them again on the other CPU, where it may need
+ * new instances of its files.
+ */
+bool kw_prog_should_move(void)
+{
+	struct task_struct *p = current;
+	int dest = p->thread.move_to ? kw_prog_other_cpu(p) : -1;
+
+	p->thread.move_to = dest + 1;
+	if (dest >= 0 || !cpumask_test_cpu(smp_processor_id(), &p->cpus_mask))
+		return true;
+	/* Then somebody may still wait for this CPU (kw_stay_schedule()). */
+	set_tsk_need_resched(p);
+	return false;
+}
+
+/* It is at rest: all of it is in its memory and in pt_regs, nothing on its stack. Interrupts are disabled before and after. */
+void kw_prog_move(void)
+{
+	int dest = current->thread.move_to - 1;
+
+	local_irq_enable();
+	current->thread.move_to = 0;
+	if (dest >= 0)
+		kw_prog_count_move(dest);
+	kw_stay_schedule(dest);
+	local_irq_disable();
+}
+#endif
 
 /*
  * The scheduler would have moved @p, held, to @cpu (sched_exec(), a wakeup
@@ -337,7 +422,9 @@ static void __noreturn kw_user_resume(struct task_struct *prev)
 
 	sched_stay_switch_tail(prev);
 	local_irq_disable();
-	irqentry_exit_to_user_mode(regs);
+	/* (A WebAssembly program at rest does all that when it is on its stack again.) */
+	if (!kw_prog_parts(current))
+		irqentry_exit_to_user_mode(regs);
 	user_mode_loop(regs);
 }
 
@@ -485,6 +572,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	p->thread.restart_fn = NULL;
 	p->thread.movable = 0;
 	p->thread.move_to = 0;
+	p->thread.prog_move = 0;
 	clear_ti_thread_flag(task_thread_info(p), TIF_KW_MOVE);
 	/*
 	 * Not the parent's hold (fork copies migration_disabled and, for a

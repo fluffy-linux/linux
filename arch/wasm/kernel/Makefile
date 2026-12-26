@@ -16,6 +16,9 @@ obj-y += random.o
 obj-y += reboot.o
 obj-y += setup.o
 obj-$(CONFIG_SMP) += smp.o wait.o
+ifeq ($(CONFIG_SMP),y)
+obj-$(CONFIG_BINFMT_WASM) += progs.o
+endif
 obj-y += signal.o
 obj-y += sync.o
 obj-y += sys.o

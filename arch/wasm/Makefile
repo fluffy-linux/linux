@@ -47,6 +47,8 @@ LDFLAGS_vmlinux += --export-if-defined=kw_prog_syscall
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_poll
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_fault
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_registers
+LDFLAGS_vmlinux += --export-if-defined=kw_prog_cpus
+LDFLAGS_vmlinux += --export-if-defined=kw_prog_clock
 LDFLAGS_vmlinux += --export-if-defined=kw_secondary_entry
 LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
 LDFLAGS_vmlinux += --export-if-defined=__wasm_init_memory_flag

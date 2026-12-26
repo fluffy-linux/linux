@@ -21,6 +21,7 @@
 #include <asm/irq_regs.h>
 #include <asm/kwprof.h>
 #include <asm/park.h>
+#include <asm/progs.h>
 #include <asm/smp.h>
 #include <asm/time.h>
 #include <asm/tlbflush.h>
@@ -57,6 +58,8 @@ void kw_irq_raise(int cpu, u32 bits)
 	atomic_or(bits, (atomic_t *)word);
 	/* Ends an idle wait: memory.atomic.wait32 there, Atomics.waitAsync on CPU 0. */
 	__builtin_wasm_memory_atomic_notify((int *)word, ~0U);
+	/* A WebAssembly program looks at a word of its own. */
+	kw_prog_kick(cpu);
 }
 
 /*
@@ -335,7 +338,9 @@ void arch_cpu_idle(void)
 	kw_stack_drain();
 	if (!kw_irq_pending() && timeout != 0) {
 		__this_cpu_or(kw_slice_recut, KW_RECUT_GAP);
-		if (smp_processor_id() == 0)
+		if (kw_prog_mail_due(smp_processor_id()))
+			kw_yield_to_host();	/* to its event loop, which takes it */
+		else if (smp_processor_id() == 0)
 			kw_idle(timeout);	/* the host's devices may wake it too */
 		else
 			/* Until an IPI (kw_irq_raise()) or the timer; no JSPI needed. */

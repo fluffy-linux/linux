@@ -32,7 +32,9 @@
 #define KW_IPI_STOP			26
 /* No handler: ends a blocking wait for a lock or a csd (wait.c). */
 #define KW_IPI_KICK			27
-#define KW_IPI_MASK			(15U << KW_IPI_RESCHEDULE)
+/* Something was sent to its host's thread (progs.c): let that take it. */
+#define KW_IPI_MAIL			28
+#define KW_IPI_MASK			(31U << KW_IPI_RESCHEDULE)
 
 #include <asm-generic/irq.h>
 

@@ -29,6 +29,7 @@
 #include <asm/irq.h>
 #include <asm/kwcpu.h>
 #include <asm/park.h>
+#include <asm/progs.h>
 #include <asm/time.h>
 #include <asm/wasm.h>
 
@@ -209,6 +210,7 @@ asmlinkage void __noreturn kw_secondary_start(void)
 	notify_cpu_starting(cpu);
 	kw_timer_start_cpu();
 	set_cpu_online(cpu, true);
+	kw_progs_wait();
 	complete(&cpu_running);
 
 	local_irq_enable();

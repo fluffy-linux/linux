@@ -28,6 +28,7 @@
 #include <asm/irq.h>
 #include <asm/kwcpu.h>
 #include <asm/mmu_context.h>
+#include <asm/progs.h>
 #include <asm/tlbflush.h>
 #include <asm/wasm.h>
 
@@ -246,6 +247,7 @@ static DEFINE_PER_CPU(int, kw_tlb_stale);
  */
 void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
 {
+	kw_prog_switch(0);
 	if (mm != &init_mm)
 		this_cpu_write(kw_tlb_lazy, 1);
 }
@@ -281,6 +283,7 @@ void kw_yield_to_host(void)
 void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 	       struct task_struct *task)
 {
+	kw_prog_switch(kw_prog(next));
 #ifdef CONFIG_SMP
 	if (next == kw_loaded_mm) {
 		if (this_cpu_read(kw_tlb_lazy)) {
