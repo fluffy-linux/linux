@@ -9927,8 +9927,14 @@ static bool stay_fork_local(struct task_struct *p, int cpu)
 		return false;
 	if (mode == 2)
 		return true;
-	return !same_thread_group(p, current) && this_rq()->nr_running <= 1;
+	/* (vfork: the parent waits for the child, whatever else runs here.) */
+	return p->vfork_done || (!same_thread_group(p, current) && this_rq()->nr_running <= 1);
 }
+
+/* An arch may know a better CPU for a new task: one that has what it needs. -1: it does not. */
+#ifndef arch_fork_cpu
+#define arch_fork_cpu(p)	(-1)
+#endif
 #endif
 
 /*
@@ -9957,8 +9963,14 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 	 */
 	lockdep_assert_held(&p->pi_lock);
 #ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
-	if ((wake_flags & WF_FORK) && stay_fork_local(p, cpu))
-		return cpu;
+	if (wake_flags & WF_FORK) {
+		if (stay_fork_local(p, cpu))
+			return cpu;
+		new_cpu = arch_fork_cpu(p);
+		if (new_cpu >= 0)
+			return new_cpu;
+		new_cpu = prev_cpu;
+	}
 #endif
 	if (wake_flags & WF_TTWU) {
 		record_wakee(p);
