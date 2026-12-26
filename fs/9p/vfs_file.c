@@ -348,6 +348,47 @@ out_err:
 	return ret;
 }
 
+/*
+ * Reads and writes that leave the page cache out (P9L_DIRECT) are copied, here
+ * and there, between the caller's memory and the message.  netfs would have the
+ * memory's pages, and a WebAssembly program's memory has none.
+ */
+static ssize_t v9fs_direct_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	int err, n = p9_client_read(iocb->ki_filp->private_data, iocb->ki_pos, to, &err);
+
+	iocb->ki_pos += n;
+	return n ?: err;
+}
+
+static ssize_t v9fs_direct_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	loff_t pos;
+	ssize_t n;
+	int err;
+
+	inode_lock(inode);
+	n = generic_write_checks(iocb, from);
+	if (n > 0)
+		n = file_remove_privs(iocb->ki_filp) ?: n;
+	if (n > 0) {
+		pos = iocb->ki_pos;
+		n = p9_client_write(iocb->ki_filp->private_data, pos, from, &err);
+		if (n > 0) {
+			iocb->ki_pos += n;
+			invalidate_inode_pages2_range(inode->i_mapping, pos >> PAGE_SHIFT,
+						      (pos + n - 1) >> PAGE_SHIFT);
+			if (iocb->ki_pos > i_size_read(inode))
+				i_size_write(inode, iocb->ki_pos);
+		} else {
+			n = err;
+		}
+	}
+	inode_unlock(inode);
+	return n;
+}
+
 /**
  * v9fs_file_read_iter - read from a file
  * @iocb: The operation parameters
@@ -363,7 +404,7 @@ v9fs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 		 fid->fid, iov_iter_count(to), iocb->ki_pos);
 
 	if (fid->mode & P9L_DIRECT)
-		return netfs_unbuffered_read_iter(iocb, to);
+		return v9fs_direct_read_iter(iocb, to);
 
 	p9_debug(P9_DEBUG_VFS, "(cached)\n");
 	return netfs_file_read_iter(iocb, to);
@@ -406,7 +447,7 @@ v9fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	p9_debug(P9_DEBUG_VFS, "fid %d\n", fid->fid);
 
 	if (fid->mode & (P9L_DIRECT | P9L_NOWRITECACHE))
-		return netfs_unbuffered_write_iter(iocb, from);
+		return v9fs_direct_write_iter(iocb, from);
 
 	p9_debug(P9_DEBUG_CACHE, "(cached)\n");
 	return netfs_file_write_iter(iocb, from);
