@@ -33,7 +33,18 @@ static struct clocksource wasm_clocksource = {
 	.rating	= 300,
 	.read	= wasm_clocksource_read,
 	.mask	= CLOCKSOURCE_MASK(64),
+	.mult	= 1 << 22,		/* it counts nanoseconds */
+	.shift	= 22,
 };
+
+/*
+ * Timekeeping has it from its first moment on. With jiffies, the default, the
+ * time stands still until the first tick: the wall clock was 60 ms late.
+ */
+struct clocksource * __init clocksource_default_clock(void)
+{
+	return &wasm_clocksource;
+}
 
 static int wasm_clockevent_set_next_event(unsigned long delta,
 					  struct clock_event_device *dev)
@@ -98,7 +109,7 @@ void kw_timer_start_cpu(void)
 void __init time_init(void)
 {
 	sched_clock_register(wasm_sched_clock_read, 64, NSEC_PER_SEC);
-	if (clocksource_register_khz(&wasm_clocksource, 1000000))
+	if (__clocksource_register(&wasm_clocksource))
 		panic("wasm: cannot register clocksource");
 
 	if (request_percpu_irq(WASM_IRQ_TIMER, wasm_timer_interrupt,
@@ -112,7 +123,7 @@ static struct clock_event_device wasm_clockevent = WASM_CLOCKEVENT_INIT;
 void __init time_init(void)
 {
 	sched_clock_register(wasm_sched_clock_read, 64, NSEC_PER_SEC);
-	if (clocksource_register_khz(&wasm_clocksource, 1000000))
+	if (__clocksource_register(&wasm_clocksource))
 		panic("wasm: cannot register clocksource");
 
 	if (request_irq(WASM_IRQ_TIMER, wasm_timer_interrupt, IRQF_TIMER,
