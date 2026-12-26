@@ -24,6 +24,9 @@
 
 #include <asm/mmu_context.h>
 #include <asm/tlbflush.h>
+#ifdef CONFIG_WASM
+#include <asm/prog.h>
+#endif
 
 #include "internal.h"
 #include "swap.h"
@@ -1376,6 +1379,16 @@ static long __get_user_pages(struct mm_struct *mm,
 
 	if (!nr_pages)
 		return 0;
+
+#ifdef CONFIG_WASM
+	/*
+	 * A WebAssembly program's memory is no pages of its mm. What that has
+	 * pages for is the first stack as exec made it: whoever wants the memory
+	 * at an address there must not get those.
+	 */
+	if (kw_prog(mm))
+		return -EFAULT;
+#endif
 
 	start = untagged_addr_remote(mm, start);
 
