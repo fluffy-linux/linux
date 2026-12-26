@@ -1315,7 +1315,7 @@ DECLARE_RWSEM(uts_sem);
 	(personality(current->personality) == PER_LINUX32 && \
 	 copy_to_user(name->machine, COMPAT_UTS_MACHINE, \
 		      sizeof(COMPAT_UTS_MACHINE)))
-#else
+#elif !defined(override_architecture)
 #define override_architecture(name)	0
 #endif
 

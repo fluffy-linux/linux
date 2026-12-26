@@ -523,7 +523,7 @@ int get_futex_key(u32 __user *uaddr, unsigned int flags, union futex_key *key,
 	bool node_updated = false;
 	bool fshared;
 
-	fshared = flags & FLAGS_SHARED;
+	fshared = (flags & FLAGS_SHARED) && !arch_futex_all_private(mm);
 	size = futex_size(flags);
 	if (flags & FLAGS_NUMA)
 		size *= 2;

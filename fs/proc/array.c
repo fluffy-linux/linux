@@ -97,6 +97,14 @@
 #include <asm/processor.h>
 #include "internal.h"
 
+/*
+ * A number of pages as the reader counts them: it multiplies them by its
+ * sysconf(_SC_PAGESIZE), which need not be this kernel's PAGE_SIZE.
+ */
+#ifndef proc_user_pages
+#define proc_user_pages(n)	(n)
+#endif
+
 void proc_task_name(struct seq_file *m, struct task_struct *p, bool escape)
 {
 	char tcomm[64];
@@ -610,7 +618,7 @@ static int do_task_stat(struct seq_file *m, struct pid_namespace *ns,
 	seq_put_decimal_ull(m, " ", 0);
 	seq_put_decimal_ull(m, " ", start_time);
 	seq_put_decimal_ull(m, " ", vsize);
-	seq_put_decimal_ull(m, " ", mm ? get_mm_rss(mm) : 0);
+	seq_put_decimal_ull(m, " ", mm ? proc_user_pages(get_mm_rss(mm)) : 0);
 	seq_put_decimal_ull(m, " ", rsslim);
 	seq_put_decimal_ull(m, " ", mm ? (permitted ? mm->start_code : 1) : 0);
 	seq_put_decimal_ull(m, " ", mm ? (permitted ? mm->end_code : 1) : 0);
@@ -701,12 +709,12 @@ int proc_pid_statm(struct seq_file *m, struct pid_namespace *ns,
 		 * seq_printf(m, "%lu %lu %lu %lu 0 %lu 0\n",
 		 *               size, resident, shared, text, data);
 		 */
-		seq_put_decimal_ull(m, "", size);
-		seq_put_decimal_ull(m, " ", resident);
-		seq_put_decimal_ull(m, " ", shared);
-		seq_put_decimal_ull(m, " ", text);
+		seq_put_decimal_ull(m, "", proc_user_pages(size));
+		seq_put_decimal_ull(m, " ", proc_user_pages(resident));
+		seq_put_decimal_ull(m, " ", proc_user_pages(shared));
+		seq_put_decimal_ull(m, " ", proc_user_pages(text));
 		seq_put_decimal_ull(m, " ", 0);
-		seq_put_decimal_ull(m, " ", data);
+		seq_put_decimal_ull(m, " ", proc_user_pages(data));
 		seq_put_decimal_ull(m, " ", 0);
 		seq_putc(m, '\n');
 	} else {

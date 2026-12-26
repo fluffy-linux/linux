@@ -15,6 +15,11 @@
 
 #include <asm/futex.h>
 
+/* A process whose memory no other one can have, not even by a file: it need not say FUTEX_PRIVATE_FLAG. */
+#ifndef arch_futex_all_private
+#define arch_futex_all_private(mm)	false
+#endif
+
 /*
  * Futex flags used to encode options to functions and preserve them across
  * restarts.

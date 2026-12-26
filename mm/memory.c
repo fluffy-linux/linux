@@ -7373,6 +7373,11 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
 	void *old_buf = buf;
 	int write = gup_flags & FOLL_WRITE;
 
+#ifdef arch_access_remote_vm
+	/* Has it its memory elsewhere than in pages? */
+	if (arch_access_remote_vm(mm, addr, buf, &len, write))
+		return len;
+#endif
 	if (mmap_read_lock_killable(mm))
 		return 0;
 
