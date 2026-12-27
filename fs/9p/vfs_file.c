@@ -363,6 +363,28 @@ static ssize_t v9fs_direct_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	return n ?: err;
 }
 
+/*
+ * Without a cache the server knows how large a file is, and we what it said
+ * last: others may have written since.  So it is asked where the size says
+ * where something goes: O_APPEND, lseek(SEEK_END).
+ */
+static int v9fs_ask_size(struct file *file)
+{
+	struct inode *inode = file_inode(file);
+	struct v9fs_session_info *v9ses = v9fs_inode2v9ses(inode);
+
+	if (!S_ISREG(inode->i_mode) || !v9fs_proto_dotl(v9ses) || v9ses->cache != CACHE_SC_NONE)
+		return 0;
+	return v9fs_refresh_inode_dotl(file->private_data, inode);
+}
+
+static loff_t v9fs_file_llseek_dotl(struct file *file, loff_t offset, int whence)
+{
+	int err = whence == SEEK_END ? v9fs_ask_size(file) : 0;
+
+	return err ?: generic_file_llseek(file, offset, whence);
+}
+
 static ssize_t v9fs_direct_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -371,7 +393,8 @@ static ssize_t v9fs_direct_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	int err;
 
 	inode_lock(inode);
-	n = generic_write_checks(iocb, from);
+	err = iocb->ki_flags & IOCB_APPEND ? v9fs_ask_size(iocb->ki_filp) : 0;
+	n = err ?: generic_write_checks(iocb, from);
 	if (n > 0)
 		n = file_remove_privs(iocb->ki_filp) ?: n;
 	if (n > 0) {
@@ -563,7 +586,7 @@ const struct file_operations v9fs_file_operations = {
 };
 
 const struct file_operations v9fs_file_operations_dotl = {
-	.llseek = generic_file_llseek,
+	.llseek = v9fs_file_llseek_dotl,
 	.read_iter = v9fs_file_read_iter,
 	.write_iter = v9fs_file_write_iter,
 	.open = v9fs_file_open,
