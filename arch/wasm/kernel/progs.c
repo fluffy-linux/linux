@@ -17,7 +17,9 @@
  *
  * - A memory is used only when every CPU's host has it, and functions for it:
  *   then any code of this kernel can copy from and to it, on any CPU, at any
- *   time. They are made ahead (kw_progs_more()), and used again and again.
+ *   time. They are used again and again, and from the first program on some are
+ *   made ahead (kw_progs_more()). CPU 0's host has the first one when the clock
+ *   runs, without which no program may.
  * - A module may still be on its way when a CPU needs it: kw_prog_ready() waits.
  *
  * A program looks at one word of its memory whether the kernel wants it (prog.c,
@@ -1176,7 +1178,6 @@ void kw_progs_reset(void)
 	for (n = 0; n < NR_CPUS; n++)
 		kw_prog_cpus[n].running = 0;
 	kw_prog_clock = 0;
-	schedule_work(&kw_progs_more);
 }
 
 static int __init kw_progs_init(void)
@@ -1185,7 +1186,6 @@ static int __init kw_progs_init(void)
 
 	for_each_possible_cpu(cpu)
 		kw_prog_cpus[cpu].irqs = (unsigned long)kw_irq_word_of(cpu);
-	schedule_work(&kw_progs_more);
 	return 0;
 }
 early_initcall(kw_progs_init);
