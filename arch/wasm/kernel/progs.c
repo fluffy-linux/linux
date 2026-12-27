@@ -220,7 +220,8 @@ again:
 		f->known = true;
 		hash_add(kw_files, &f->hash, key);
 	}
-	source = real_mount(file->f_path.mnt)->mnt_devname;
+	/* (Of other mounts a user may have said what they are mounted from.) */
+	source = kw_prog_installed(file) ? real_mount(file->f_path.mnt)->mnt_devname : NULL;
 	kept = source ? wasm_prog_kept(f->number, source, strlen(source), file_inode(file)->i_ino) : 0;
 	if (kept) {
 		f->second = kept;
