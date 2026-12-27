@@ -87,9 +87,13 @@ void wasm_prog_memory_wipe(int prog, unsigned long from, unsigned long to)
 int wasm_prog_memory_copy(int to, int from, unsigned long at, unsigned long end)
 	__unkernel_import(wasm_prog_memory_copy);
 
-/* Instances of the first @count of @parts on this CPU; the first @have are there. 0, or an error: -EAGAIN if a module is still on its way. */
+/*
+ * Instances of the first @count of @parts on this CPU; the first @have are there.
+ * 0, or an error: -EAGAIN if a module is still on its way. What the CPU has from
+ * another @life of this memory is not used.
+ */
 struct kw_part;
-int wasm_prog_ready(int prog, struct kw_part *const *parts, unsigned int have, unsigned int count)
+int wasm_prog_ready(int prog, struct kw_part *const *parts, unsigned int have, unsigned int count, u32 life)
 	__unkernel_import(wasm_prog_ready);
 /* What the programs' memories may have together, in pages. */
 unsigned long wasm_prog_limit(void)
@@ -315,7 +319,8 @@ static struct kw_prog_memory {
 	enum { KW_NONE, KW_FREE, KW_USED, KW_DROPPED, KW_CLEANED } state;
 	unsigned long pages;		/* what it has: another process may have had more */
 	unsigned long dirty;		/* so many of them may not be zero */
-	u64 left;			/* when its last process ended, by kw_progs_left */
+	u32 life;			/* begins anew after a process with code of a user's own */
+	u64 left;			/* when its last process ended, by kw_progs_left; 0: it never had one */
 	/* The process's files are the first @count. Behind them, up to @filled, are those that the last one had, in case that this one wants the same. */
 	unsigned int count, filled;
 	struct kw_part *part[KW_PIECES];
@@ -493,7 +498,7 @@ static void kw_progs_thin(unsigned int keep)
 		for (n = 1; n < kw_progs_count; n++) {
 			struct kw_prog_memory *p = &kw_progs[n];
 
-			if (p->state != KW_FREE || !p->filled || kw_cpus_online() & ~READ_ONCE(p->known))
+			if (p->state != KW_FREE || !p->left || kw_cpus_online() & ~READ_ONCE(p->known))
 				continue;
 			all++;
 			if (!oldest || p->left < kw_progs[oldest].left)
@@ -532,6 +537,7 @@ static int kw_prog_make(void)
 	p->known = 0;
 	p->pages = KW_PROG_FIRST;
 	p->dirty = p->count = p->filled = 0;
+	p->left = 0;
 	memset(p->ready, 0, sizeof(p->ready));
 	err = wasm_prog_memory(n, KW_PROG_FIRST, &p->end, &p->known);
 	if (err) {
@@ -558,7 +564,7 @@ static unsigned int kw_progs_free(unsigned int *fresh)
 		if (READ_ONCE(kw_progs[n].state) != KW_FREE)
 			continue;
 		all++;
-		*fresh += !kw_progs[n].filled;
+		*fresh += !kw_progs[n].left;
 	}
 	return all;
 }
@@ -601,7 +607,7 @@ static u64 kw_prog_serves(struct kw_prog_memory *p, unsigned long pages, int fil
 	bool same = p->filled >= need;
 
 	*cpu = -1;
-	if (!p->filled)
+	if (!p->left)
 		return 2ULL << 61;
 	if (like)
 		for (i = 0; same && i < need; i++)
@@ -801,7 +807,7 @@ int wasm_prog_new(unsigned long pages, int file)
 	err = kw_prog_size(prog, pages);
 	if (!err)
 		return prog;
-	wasm_prog_free(prog);
+	wasm_prog_free(prog, false);
 	return err;
 }
 
@@ -865,7 +871,7 @@ static int kw_prog_copy(int prog, unsigned long from)
 	if (!err)
 		return child;
 	c->dirty = c->pages;
-	wasm_prog_free(child);
+	wasm_prog_free(child, false);
 	return err;
 }
 
@@ -945,12 +951,17 @@ static void kw_progs_rest_fn(struct work_struct *work)
 }
 static DECLARE_DELAYED_WORK(kw_progs_rest, kw_progs_rest_fn);
 
-void wasm_prog_free(int prog)
+void wasm_prog_free(int prog, bool foreign)
 {
 	struct kw_prog_memory *p = &kw_progs[prog];
 
 	kw_prog_files_put(p, 0);
 	WRITE_ONCE(p->end, 0);
+	if (foreign) {
+		p->filled = 0;
+		memset(p->ready, 0, sizeof(p->ready));
+		p->life++;
+	}
 	spin_lock(&kw_progs_lock);
 	p->left = ++kw_progs_left;
 	p->state = KW_FREE;
@@ -1023,7 +1034,7 @@ int kw_prog_ready(int prog)
 	start = wasm_cpu_clock_get_monotonic();
 	this_cpu_inc(kw_prog_stats.ready);
 	while (*ready < (count = smp_load_acquire(&p->count))) {
-		err = wasm_prog_ready(prog, p->part, *ready, count);
+		err = wasm_prog_ready(prog, p->part, *ready, count, p->life);
 		if (err == -EAGAIN) {
 			this_cpu_inc(kw_prog_stats.waited);
 			kw_yield_to_host();

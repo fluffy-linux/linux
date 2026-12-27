@@ -74,12 +74,18 @@ int wasm_prog_fork(int prog, unsigned long from)
 /* The memory of @prog is to have @pages pages, more than before. 0, or an error. */
 int wasm_prog_grow(int prog, unsigned long pages)
 	__prog_import(wasm_prog_grow);
-/* The host forgets @prog. What is still on its tasks' stacks never runs again. */
-void wasm_prog_free(int prog)
+/*
+ * The host forgets @prog. What is still on its tasks' stacks never runs again.
+ * The next process that begins with the same files may get its instances, but
+ * not if @foreign: code that a user brought could have put functions of its own
+ * in their table, for the next one to call.
+ */
+void wasm_prog_free(int prog, bool foreign)
 	__prog_import(wasm_prog_free);
 
 /* kernel/binfmt_wasm.c */
 int kw_prog_send(struct file *file, int number, loff_t pos, loff_t end);
+bool kw_prog_installed(struct file *file);
 #endif /* CONFIG_BINFMT_WASM */
 
 /* kernel/process.c: another CPU for a program */

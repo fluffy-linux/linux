@@ -94,6 +94,20 @@ static bool kw_prog_identify(struct file *file, struct kw_prog_file *id)
 	return timespec64_to_ns(&now) - id->ctime >= 2 * NSEC_PER_SEC;
 }
 
+/*
+ * Is @file the system's own, as root has installed it: in an image that nobody
+ * can write to, and that nobody else can have mounted? (Users may mount some
+ * filesystems in a namespace of their own, or with a server of their own.) Such
+ * code changes nothing but its process's memory, as the linker has made it so.
+ * Of other code nobody knows that.
+ */
+bool kw_prog_installed(struct file *file)
+{
+	struct super_block *sb = file_inode(file)->i_sb;
+
+	return sb_rdonly(sb) && sb->s_user_ns == &init_user_ns && !(sb->s_type->fs_flags & FS_USERNS_MOUNT);
+}
+
 /* What @file has from @pos to @end (or to where it ends before that) to the host. */
 int kw_prog_send(struct file *file, int number, loff_t pos, loff_t end)
 {
@@ -316,11 +330,13 @@ static struct file *kw_prog_interpreter(const struct kw_prog_image *im)
 }
 
 /*
- * instance (fd, memory, table): ld.so has read a file's data to @memory, and
- * wants its functions. The one system call that Linux has not. With @memory -1
- * it only makes the file's module ready, for the programs that will want it
- * (kwprogs, of the guest's tools): nothing is read if the host has it, and
- * ENOEXEC says that the file is no module.
+ * instance (fd, memory, -1): ld.so has read a file's data to @memory, and wants
+ * its functions. They get the places at the end of the process's table, never
+ * others: those of another file could go to the next process with that file's
+ * instance. The one system call that Linux has not. With @memory -1 it only
+ * makes the file's module ready, for the programs that will want it (kwprogs,
+ * of the guest's tools): nothing is read if the host has it, and ENOEXEC says
+ * that the file is no module.
  */
 #define KW_NR_INSTANCE	1000
 static long kw_prog_instance_fd(int fd, unsigned long memory, long table)
@@ -341,9 +357,15 @@ static long kw_prog_instance_fd(int fd, unsigned long memory, long table)
 			wasm_prog_close(number);
 		return ret;
 	}
+	if (table != -1)
+		return -EINVAL;
 	ret = kw_prog_open(fd_file(f), &im);
-	if (!ret)
-		ret = kw_prog_told(im.file, wasm_prog_instance(kw_prog(current->mm), im.number, memory, table, im.functions));
+	if (!ret) {
+		/* (Before: even an instance that fails can have changed the table.) */
+		if (!kw_prog_installed(im.file))
+			WRITE_ONCE(current->mm->context.prog_foreign, true);
+		ret = kw_prog_told(im.file, wasm_prog_instance(kw_prog(current->mm), im.number, memory, -1, im.functions));
+	}
 	kw_prog_close(&im);
 	return ret;
 }
@@ -458,6 +480,7 @@ int kw_prog_dup(struct mm_struct *oldmm, struct mm_struct *mm)
 	if (prog < 0)
 		return prog;
 	mm->context.prog = prog;
+	mm->context.prog_foreign = READ_ONCE(oldmm->context.prog_foreign);
 	kw_prog_count(mm, mm->brk);
 	return 0;
 }
@@ -466,7 +489,7 @@ void kw_prog_exit_mm(struct mm_struct *mm)
 {
 	if (!kw_prog(mm))
 		return;
-	wasm_prog_free(kw_prog(mm));
+	wasm_prog_free(kw_prog(mm), mm->context.prog_foreign);
 	mm->context.prog = 0;
 	kw_prog_count(mm, -mm->brk);
 }
@@ -655,6 +678,7 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		goto out;
 	/* From here on it goes with the mm, whatever happens. */
 	bprm->mm->context.prog = prog;
+	bprm->mm->context.prog_foreign = !kw_prog_installed(program.file) || (interpreter && !kw_prog_installed(interpreter));
 	kw_prog_extend(bprm->mm, size);
 
 	/* Places in the table: none has number 0, which is NULL. */

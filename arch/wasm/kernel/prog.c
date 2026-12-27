@@ -66,6 +66,14 @@
  * do_exit() on top of its frames, and the task's last switch lets the host drop
  * the stack. A trap in the program takes the stack with it: the host then calls
  * kw_prog_fault() on a fresh one, in the name of the same task.
+ *
+ * What it leaves. Its memory and its instances serve the next process that
+ * begins with the same files, whoever's that is: to make them takes ten times
+ * as long as all else in a fork. So nothing of the one may reach the other. The
+ * memory is cleared. The function table is as those files have made it, if
+ * nobody wrote to it since; and the system's files (kw_prog_installed()) have no
+ * instruction that does. Of a file that a user brings nobody knows that: where
+ * such code ran, only the memory is used again.
  */
 
 #include <linux/entry-common.h>
