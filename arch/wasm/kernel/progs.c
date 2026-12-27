@@ -721,7 +721,7 @@ static int kw_prog_size(int prog, unsigned long pages)
 		int err = -ENOMEM;
 
 		if (step > more)
-			err = kw_prog_enlarge(prog, min(p->pages + step, SZ_4G / SZ_64K));
+			err = kw_prog_enlarge(prog, min(p->pages + step, wasm_prog_most()));
 		if (err)
 			err = kw_prog_enlarge(prog, pages);
 		if (err)

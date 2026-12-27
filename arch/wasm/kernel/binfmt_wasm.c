@@ -431,7 +431,7 @@ static bool kw_prog_make_room(unsigned long bytes)
 
 static bool kw_prog_may_have(struct mm_struct *mm, unsigned long bytes)
 {
-	return bytes <= KW_PROG_MAX - mm->brk &&
+	return bytes <= wasm_prog_most() * KW_PROG_PAGE - mm->brk &&
 	       bytes <= rlimit(RLIMIT_AS) - min(rlimit(RLIMIT_AS), mm->total_vm << PAGE_SHIFT) &&
 	       bytes <= rlimit(RLIMIT_DATA) - min(rlimit(RLIMIT_DATA), mm->data_vm << PAGE_SHIFT);
 }

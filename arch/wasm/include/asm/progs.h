@@ -82,6 +82,9 @@ int wasm_prog_grow(int prog, unsigned long pages)
  */
 void wasm_prog_free(int prog, bool foreign)
 	__prog_import(wasm_prog_free);
+/* The most pages that one program's memory can have. */
+unsigned long wasm_prog_most(void)
+	__unkernel_import(wasm_prog_most);
 
 /* kernel/binfmt_wasm.c */
 int kw_prog_send(struct file *file, int number, loff_t pos, loff_t end);
