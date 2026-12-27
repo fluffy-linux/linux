@@ -82,6 +82,9 @@ int wasm_prog_memory_grow(int prog, unsigned long pages)
 /* Another CPU has made it grow. */
 void wasm_prog_memory_grown(int prog)
 	__unkernel_import(wasm_prog_memory_grown);
+/* What it has, in pages: its program can make it grow, too. */
+unsigned int wasm_prog_memory_size(int prog)
+	__unkernel_import(wasm_prog_memory_size);
 void wasm_prog_memory_wipe(int prog, unsigned long from, unsigned long to)
 	__unkernel_import(wasm_prog_memory_wipe);
 int wasm_prog_memory_copy(int to, int from, unsigned long at, unsigned long end)
@@ -319,6 +322,13 @@ static struct kw_prog_memory {
 	enum { KW_NONE, KW_FREE, KW_USED, KW_DROPPED, KW_CLEANED } state;
 	unsigned long pages;		/* what it has: another process may have had more */
 	unsigned long dirty;		/* so many of them may not be zero */
+	/*
+	 * A program can write to all that its memory has, also beyond the end that
+	 * this kernel has given it. So what earlier ones could reach, @old pages, is
+	 * not zero for certain: from page @clean on nobody has looked. That is done
+	 * when a process gets it.
+	 */
+	unsigned long clean, old;
 	u32 life;			/* begins anew after a process with code of a user's own */
 	u64 left;			/* when its last process ended, by kw_progs_left; 0: it never had one */
 	/* The process's files are the first @count. Behind them, up to @filled, are those that the last one had, in case that this one wants the same. */
@@ -536,7 +546,7 @@ static int kw_prog_make(void)
 	p = &kw_progs[n];
 	p->known = 0;
 	p->pages = KW_PROG_FIRST;
-	p->dirty = p->count = p->filled = 0;
+	p->dirty = p->clean = p->old = p->count = p->filled = 0;
 	p->left = 0;
 	memset(p->ready, 0, sizeof(p->ready));
 	err = wasm_prog_memory(n, KW_PROG_FIRST, &p->end, &p->known);
@@ -726,6 +736,11 @@ static int kw_prog_size(int prog, unsigned long pages)
 			err = kw_prog_enlarge(prog, pages);
 		if (err)
 			return kw_progs_room(more) ? -EBUSY : err;
+	}
+	if (pages > p->clean) {
+		if (p->clean < p->old)
+			wasm_prog_memory_wipe(prog, p->clean * SZ_64K, min(pages, p->old) * SZ_64K);
+		p->clean = pages;
 	}
 	p->dirty = max(p->dirty, pages);
 	WRITE_ONCE(p->end, (u64)pages * SZ_64K);
@@ -954,9 +969,13 @@ static DECLARE_DELAYED_WORK(kw_progs_rest, kw_progs_rest_fn);
 void wasm_prog_free(int prog, bool foreign)
 {
 	struct kw_prog_memory *p = &kw_progs[prog];
+	unsigned long pages = wasm_prog_memory_size(prog);
 
 	kw_prog_files_put(p, 0);
 	WRITE_ONCE(p->end, 0);
+	atomic_long_add(pages - p->pages, &kw_progs_pages);
+	p->pages = p->old = pages;
+	p->clean = p->dirty;
 	if (foreign) {
 		p->filled = 0;
 		memset(p->ready, 0, sizeof(p->ready));
