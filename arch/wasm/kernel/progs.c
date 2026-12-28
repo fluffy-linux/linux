@@ -700,11 +700,13 @@ static int kw_prog_take(unsigned long pages, int file, struct kw_prog_memory *li
 		}
 		if (fatal_signal_pending(current))
 			return -EINTR;
-		/* This CPU's own host may have to take one, too. */
-		if (kw_prog_mail_due(raw_smp_processor_id()))
-			kw_yield_to_host();
-		else
-			usleep_range(20, 50);
+		/*
+		 * This CPU's own host may have to take one, too; or, CPU 0's, start
+		 * the clock before it says that it has the first one. It does so in
+		 * its event loop, to which so short a sleep doesn't lead.
+		 */
+		kw_yield_to_host();
+		usleep_range(20, 50);
 	}
 }
 
