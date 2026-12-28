@@ -94,6 +94,11 @@ config BINFMT_WASM
 	  own, and spared all this, if it lies on a filesystem that is mounted
 	  read-only and that only root can mount.
 
+	  "kw.trust" on the kernel's command line makes all programs the
+	  system's own. Only a test machine sets it, which runs what was built
+	  just now from a filesystem that it can write to: with it any user
+	  can hold a CPU for ever, or have other users run their code.
+
 config 64BIT
 	def_bool y
 

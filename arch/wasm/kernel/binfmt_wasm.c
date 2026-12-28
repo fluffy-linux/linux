@@ -97,6 +97,19 @@ static bool kw_prog_identify(struct file *file, struct kw_prog_file *id)
 }
 
 /*
+ * "kw.trust": all files are the system's own (below). Only a test machine sets
+ * it, which runs what was built just now from a filesystem that it can write to.
+ */
+static bool kw_prog_trust __ro_after_init;
+static int __init kw_prog_trust_param(char *arg)
+{
+	kw_prog_trust = true;
+	pr_notice("programs: every file is trusted (kw.trust)\n");
+	return 0;
+}
+early_param("kw.trust", kw_prog_trust_param);
+
+/*
  * Is @file the system's own, as root has installed it: in an image that nobody
  * can write to, and that nobody else can have mounted? (Users may mount some
  * filesystems in a namespace of their own, or with a server of their own.) Such
@@ -108,7 +121,8 @@ bool kw_prog_installed(struct file *file)
 {
 	struct super_block *sb = file_inode(file)->i_sb;
 
-	return sb_rdonly(sb) && sb->s_user_ns == &init_user_ns && !(sb->s_type->fs_flags & FS_USERNS_MOUNT);
+	return kw_prog_trust ||
+	       (sb_rdonly(sb) && sb->s_user_ns == &init_user_ns && !(sb->s_type->fs_flags & FS_USERNS_MOUNT));
 }
 
 /* The host needs several times as much memory as a file has bytes to look through it: a user's may have so many. */
