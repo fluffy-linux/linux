@@ -38,16 +38,28 @@ struct kw_prog_file {
  * A number for a file. > 0: the host has its module, from the last time that
  * it was used. < 0: the module of -number has to be sent, piece by piece.
  * 0: no memory. (@id is NULL: it cannot be told from others.)
+ *
+ * @user: a user has brought it (kw_prog_installed() says no). The host changes
+ * such a module, so that it can be interrupted wherever it is, and looks whether
+ * it could change anything that outlives its process (js/core/prog-user.ts).
  */
 #ifdef CONFIG_SMP
-int wasm_prog_file(const struct kw_prog_file *id, struct file *file);
+int wasm_prog_file(const struct kw_prog_file *id, bool user, struct file *file);
 #else
-int __wasm_prog_file(const struct kw_prog_file *id)
+int __wasm_prog_file(const struct kw_prog_file *id, bool user)
 	__unkernel_import(wasm_prog_file);
-#define wasm_prog_file(id, file)	__wasm_prog_file(id)
+#define wasm_prog_file(id, user, file)	__wasm_prog_file(id, user)
 #endif
 void wasm_prog_send(int file, const void *bytes, unsigned long len)
 	__prog_import(wasm_prog_send);
+/*
+ * All of @file was sent; for several CPUs but its second module, whose bytes
+ * begin at @second. The host compiles it: for that this kernel stands still for
+ * 2 to 3 ms for each MB. 0, or why it is no program. -EBUSY: a user's takes much
+ * longer, and is done bit by bit, or by the host's other threads: ask again.
+ */
+int wasm_prog_sent(int file, loff_t second)
+	__prog_import(wasm_prog_sent);
 /* The number is not used any more. */
 void wasm_prog_close(int file)
 	__prog_import(wasm_prog_close);
@@ -56,8 +68,6 @@ void wasm_prog_close(int file)
  * A new process, with a memory of @pages pages, all zero. Its number, > 0, or
  * an error. @file will be its first one: the host may still have the memory
  * and the instances of a process that has ended and began with that file too.
- * A file's module is compiled when it is used first, here or below: this
- * kernel stands still for 2 to 3 ms for each MB.
  */
 int wasm_prog_new(unsigned long pages, int file)
 	__prog_import(wasm_prog_new);
@@ -77,10 +87,10 @@ int wasm_prog_grow(int prog, unsigned long pages)
 /*
  * The host forgets @prog. What is still on its tasks' stacks never runs again.
  * The next process that begins with the same files may get its instances, but
- * not if @foreign: code that a user brought could have put functions of its own
- * in their table, for the next one to call.
+ * not if code that a user brought could have put functions of its own in their
+ * table, for the next one to call.
  */
-void wasm_prog_free(int prog, bool foreign)
+void wasm_prog_free(int prog)
 	__prog_import(wasm_prog_free);
 /* The most pages that one program's memory can have. */
 unsigned long wasm_prog_most(void)
@@ -111,6 +121,7 @@ struct kw_prog_cpu {
 	u32 user;		/* it is in it; for the clock */
 	u32 sent, got;		/* messages to its host's thread, and those that have arrived */
 	u64 irqs;		/* the address of its word of pending interrupts */
+	u32 tick;		/* the clock: its slice is over (for a user's program, which can change the word that it looks at) */
 } __aligned(128);
 extern struct kw_prog_cpu kw_prog_cpus[];
 
@@ -119,10 +130,10 @@ static inline bool kw_prog_mail_due(int cpu)
 	return READ_ONCE(kw_prog_cpus[cpu].sent) != READ_ONCE(kw_prog_cpus[cpu].got);
 }
 
-/* All of @file was sent but its second module, whose bytes begin at @second. 0, or why it is no program. */
-int wasm_prog_sent(int file, loff_t second);
-/* Send that too, from @from, or if it is NULL from the file that was opened. */
+/* Send its second module too, from @from, or if it is NULL from the file that was opened. */
 int kw_prog_second(int file, struct file *from);
+/* Code ran in @prog that could have changed more than its memory. */
+void kw_prog_spoil(int prog);
 bool kw_prog_behind(int prog);
 bool kw_prog_behind_on(int prog, int cpu);
 int kw_prog_thread_cpu(struct task_struct *p);
@@ -145,8 +156,8 @@ void wasm_prog_kick(int prog, u32 bits)
 	__unkernel_import(wasm_prog_kick);
 #else
 static inline bool kw_prog_mail_due(int cpu) { return false; }
-static inline int wasm_prog_sent(int file, loff_t second) { return 0; }
 static inline int kw_prog_second(int file, struct file *from) { return 0; }
+static inline void kw_prog_spoil(int prog) { }
 static inline bool kw_prog_behind(int prog) { return false; }
 static inline int kw_prog_ready(int prog) { return 0; }
 static inline void kw_prog_switch(int prog) { }

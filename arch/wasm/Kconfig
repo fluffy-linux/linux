@@ -88,6 +88,12 @@ config BINFMT_WASM
 	  each CPU's host has instances of its own for the processes that
 	  run there (arch/wasm/kernel/progs.c).
 
+	  The host changes a program that a user brings before it runs it, so
+	  that it can always be interrupted, and compiled code that could
+	  leave something behind is not used again. A program is the system's
+	  own, and spared all this, if it lies on a filesystem that is mounted
+	  read-only and that only root can mount.
+
 config 64BIT
 	def_bool y
 

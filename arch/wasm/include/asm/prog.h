@@ -54,6 +54,7 @@ bool kw_prog_syscall_differs(struct pt_regs *regs, long nr);
 void kw_syscall_enter(struct pt_regs *regs);
 void kw_syscall(struct pt_regs *regs);
 void kw_slice_check(struct pt_regs *regs);
+void kw_slice_yield(struct pt_regs *regs);
 #else
 static inline void kw_prog_run(struct pt_regs *regs) { }
 static inline int kw_prog_clone(struct task_struct *p, const struct kernel_clone_args *args) { return 0; }

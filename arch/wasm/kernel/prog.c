@@ -57,6 +57,14 @@
  * sets again and again, and calls kw_prog_poll() if it is set. Interrupts are
  * taken, and the program is preempted, there and after its system calls.
  *
+ * That is the linker's work, and a program can also be one that it did not make,
+ * or that clears that word. So the host changes the files that a user brings
+ * (binfmt_wasm.c says which are the system's own): they pay for all that they do,
+ * and when they have paid so much, and the clock says so, call kw_prog_yield().
+ * They can be anywhere then. So others have their turn, and it can be killed; but
+ * it cannot leave its stack there, nor can its signal handlers run: that waits
+ * until it looks at the word, or makes a system call.
+ *
  * Several CPUs (progs.c). Each has a thread of the host's, and that its own
  * instances, table and shim for a process, on the one memory; "the process"
  * above is then the process on one CPU. While a program is on its task's stack
@@ -72,8 +80,9 @@
  * as long as all else in a fork. So nothing of the one may reach the other. The
  * memory is cleared. The function table is as those files have made it, if
  * nobody wrote to it since; and the system's files (kw_prog_installed()) have no
- * instruction that does. Of a file that a user brings nobody knows that: where
- * such code ran, only the memory is used again.
+ * instruction that does. In a file that a user brings the host looks for one,
+ * and for all else that would stay: where such code ran, only the memory is used
+ * again.
  */
 
 #include <linux/entry-common.h>
@@ -129,8 +138,9 @@ u64 wasm_prog_call(int prog, unsigned long pc, unsigned long sp, unsigned long t
 	__unkernel_import(wasm_prog_call);
 /*
  * Host import: makes ready what the frames at @sp need to be entered. 1: it is.
- * 0: these are no frames. < 0: it needs the second module of file number -it,
- * which has not been sent, or is on its way.
+ * 2: too, but that is code of a user's that could change more than its memory.
+ * 0: it cannot be. < 0: it needs the second module of file number -it, which has
+ * not been sent, or is on its way.
  */
 int wasm_prog_resume(int prog, unsigned long sp)
 	__unkernel_import(wasm_prog_resume);
@@ -171,12 +181,25 @@ static void kw_prog_frames(struct pt_regs *regs, unsigned long sp)
 	while ((ready = wasm_prog_resume(prog, sp)) < 0 && !err) {
 		local_irq_enable();
 		err = kw_prog_second(-ready, NULL);
-		if (!err && wasm_prog_resume(prog, sp) < 0)
-			kw_yield_to_host();	/* another CPU has sent it */
+		if (!err && wasm_prog_resume(prog, sp) < 0) {
+			/* Another CPU has sent it; or a user has brought it, and the host has more to do. */
+			kw_yield_to_host();
+			cond_resched();
+			if (fatal_signal_pending(current))
+				err = -EINTR;
+		}
 		local_irq_disable();
 	}
+	if (ready != 1)
+		kw_prog_spoil(prog);
 	if (err && !fatal_signal_pending(current))
 		pr_info_ratelimited("%s[%d]: a file cannot be read: %d\n", current->comm, task_pid_nr(current), err);
+	if (!err && !ready) {
+		char why[160];
+
+		wasm_prog_why(why, sizeof(why));
+		pr_info_ratelimited("%s[%d] cannot go on: %s\n", current->comm, task_pid_nr(current), why);
+	}
 	if (err || !ready)
 		kw_prog_end(regs, SIGSEGV);
 }
@@ -466,6 +489,27 @@ long kw_prog_poll(unsigned long sp, unsigned long tp)
 	}
 	kw_slice_end(regs);
 	return kw_prog_exit(regs, sp, false);
+}
+
+/*
+ * Exported: a program that a user brought has used up what it had paid for, and
+ * the clock says that its slice is over, or another CPU wants something of this
+ * one. It is anywhere in its code, perhaps just leaving its stack or building it
+ * again: so this is as if it had made a system call that does nothing, and what
+ * would change its registers stays pending.
+ */
+void kw_prog_yield(void);
+void kw_prog_yield(void)
+{
+	struct pt_regs *regs = current_pt_regs();
+
+	local_irq_disable();
+	kw_slice_yield(regs);
+	if (__fatal_signal_pending(current))
+		kw_prog_end(regs, SIGKILL);
+	/* (Another thread may have got the process a library meanwhile, or copy it.) */
+	kw_prog_instances(regs);
+	kw_prog_irq_enable();
 }
 
 /*

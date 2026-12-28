@@ -39,6 +39,7 @@
 #include <linux/sched/mm.h>
 #include <linux/sched/stat.h>
 #include <linux/seq_file.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/wait.h>
@@ -62,7 +63,7 @@ void wasm_prog_piece(int file, const void *bytes, unsigned long len)
  */
 long wasm_prog_kept(int file, const char *source, unsigned int len, u64 ino)
 	__unkernel_import(wasm_prog_kept);
-int wasm_prog_compile(int file, u64 second)
+int wasm_prog_compile(int file, u64 second, bool user)
 	__unkernel_import(wasm_prog_compile);
 /* The pieces were its second module. */
 void wasm_prog_second(int file)
@@ -94,8 +95,9 @@ int wasm_prog_memory_copy(int to, int from, unsigned long at, unsigned long end)
 
 /*
  * Instances of the first @count of @parts on this CPU; the first @have are there.
- * 0, or an error: -EAGAIN if a module is still on its way. What the CPU has from
- * another @life of this memory is not used.
+ * 0; or 1, if that is code of a user's that could change more than its memory; or
+ * an error: -EAGAIN if a module is still on its way. What the CPU has from another
+ * @life of this memory is not used.
  */
 struct kw_part;
 int wasm_prog_ready(int prog, struct kw_part *const *parts, unsigned int have, unsigned int count, u32 life)
@@ -121,50 +123,78 @@ struct kw_file {
 	int users;			/* processes, and those who have it in hand */
 	int state;			/* 0: somebody is sending it; KW_FILE_SENT; or an error */
 	bool known;			/* it is in kw_files, by its id */
+	bool user;			/* it is not the system's own */
 	/* Its second module begins at this byte. Until it is sent, whoever uses the file keeps it open. */
 	loff_t second;
 	bool second_sent;
 	struct file *file;
 };
 
-/* So many are kept that nobody uses. The engine keeps the machine code that it made of a module as long as that. */
+/*
+ * So many are kept that nobody uses. The engine keeps the machine code that it
+ * made of a module as long as that. Of files that users bring, who may make a
+ * new one every minute, no more than so many bytes are kept.
+ */
 #define KW_FILES	1024
+#define KW_FILES_USERS	SZ_128M
 
 static DEFINE_MUTEX(kw_files_lock);
 static DEFINE_HASHTABLE(kw_files, 8);
 static DEFINE_XARRAY_ALLOC1(kw_file_numbers);
 static LIST_HEAD(kw_files_unused);
 static unsigned int kw_files_unused_count;
+static u64 kw_files_unused_users;	/* bytes */
 static DECLARE_WAIT_QUEUE_HEAD(kw_files_wait);
 
-/* With kw_files_lock. */
-static void kw_file_put(struct kw_file *f)
+/* These with kw_files_lock. */
+static void kw_file_free(struct kw_file *f)
 {
-	if (--f->users)
-		return;
-	if (f->file)
-		fput(f->file);
-	f->file = NULL;
-	if (f->known) {
-		list_add_tail(&f->lru, &kw_files_unused);
-		if (++kw_files_unused_count <= KW_FILES)
-			return;
-		f = list_first_entry(&kw_files_unused, struct kw_file, lru);
-		list_del(&f->lru);
-		kw_files_unused_count--;
-		hash_del(&f->hash);
-	}
 	wasm_prog_forget_file(f->number);
 	xa_erase(&kw_file_numbers, f->number);
 	kfree(f);
 }
 
+static void kw_file_unused(struct kw_file *f, bool unused)
+{
+	if (unused)
+		list_add_tail(&f->lru, &kw_files_unused);
+	else
+		list_del(&f->lru);
+	kw_files_unused_count += unused ? 1 : -1;
+	if (f->user)
+		kw_files_unused_users += unused ? f->id.size : -f->id.size;
+}
+
+static void kw_file_put(struct kw_file *f)
+{
+	struct kw_file *next;
+
+	if (--f->users)
+		return;
+	if (f->file)
+		fput(f->file);
+	f->file = NULL;
+	if (!f->known) {
+		kw_file_free(f);
+		return;
+	}
+	kw_file_unused(f, true);
+	/* The oldest go first. */
+	list_for_each_entry_safe(f, next, &kw_files_unused, lru) {
+		if (kw_files_unused_count <= KW_FILES && kw_files_unused_users <= KW_FILES_USERS)
+			break;
+		if (kw_files_unused_count <= KW_FILES && !f->user)
+			continue;
+		kw_file_unused(f, false);
+		hash_del(&f->hash);
+		kw_file_free(f);
+	}
+}
+
 static void kw_file_get(struct kw_file *f, struct file *file)
 {
-	if (!f->users++ && f->known) {
-		list_del(&f->lru);
-		kw_files_unused_count--;
-	}
+	if (!f->users++ && f->known)
+		kw_file_unused(f, false);
 	if (file && !f->file && !f->second_sent)
 		f->file = get_file(file);
 }
@@ -180,7 +210,7 @@ static void kw_file_state(struct kw_file *f, int state)
 	wake_up_all(&kw_files_wait);
 }
 
-int wasm_prog_file(const struct kw_prog_file *id, struct file *file)
+int wasm_prog_file(const struct kw_prog_file *id, bool user, struct file *file)
 {
 	u32 key = id ? jhash(id, sizeof(*id), 0) : 0;
 	static u32 next;
@@ -193,7 +223,7 @@ int wasm_prog_file(const struct kw_prog_file *id, struct file *file)
 again:
 	if (id) {
 		hash_for_each_possible(kw_files, f, hash, key) {
-			if (memcmp(&f->id, id, sizeof(*id)))
+			if (memcmp(&f->id, id, sizeof(*id)) || f->user != user)
 				continue;
 			kw_file_get(f, file);
 			mutex_unlock(&kw_files_lock);
@@ -216,6 +246,7 @@ again:
 		return 0;
 	}
 	f->users = 1;
+	f->user = user;
 	f->file = get_file(file);
 	if (id) {
 		f->id = *id;
@@ -223,7 +254,7 @@ again:
 		hash_add(kw_files, &f->hash, key);
 	}
 	/* (Of other mounts a user may have said what they are mounted from.) */
-	source = kw_prog_installed(file) ? real_mount(file->f_path.mnt)->mnt_devname : NULL;
+	source = user ? NULL : real_mount(file->f_path.mnt)->mnt_devname;
 	kept = source ? wasm_prog_kept(f->number, source, strlen(source), file_inode(file)->i_ino) : 0;
 	if (kept) {
 		f->second = kept;
@@ -272,8 +303,10 @@ int kw_prog_second(int file, struct file *from)
 int wasm_prog_sent(int file, loff_t second)
 {
 	struct kw_file *f = xa_load(&kw_file_numbers, file);
-	int err = wasm_prog_compile(file, second);
+	int err = wasm_prog_compile(file, second, f->user);
 
+	if (err == -EBUSY)
+		return err;
 	f->second = second;
 	mutex_lock(&kw_files_lock);
 	kw_file_state(f, err ?: KW_FILE_SENT);
@@ -332,7 +365,8 @@ static struct kw_prog_memory {
 	 * when a process gets it.
 	 */
 	unsigned long clean, old;
-	u32 life;			/* begins anew after a process with code of a user's own */
+	bool spoilt;			/* code ran in it that could have changed more than the memory: */
+	u32 life;			/* then this begins anew when the process has ended */
 	u64 left;			/* when its last process ended, by kw_progs_left; 0: it never had one */
 	/* The process's files are the first @count. Behind them, up to @filled, are those that the last one had, in case that this one wants the same. */
 	unsigned int count, filled;
@@ -551,6 +585,7 @@ static int kw_prog_make(void)
 	p->pages = KW_PROG_FIRST;
 	p->dirty = p->clean = p->old = p->count = p->filled = 0;
 	p->left = 0;
+	p->spoilt = false;
 	memset(p->ready, 0, sizeof(p->ready));
 	err = wasm_prog_memory(n, KW_PROG_FIRST, &p->end, &p->known);
 	if (err) {
@@ -827,7 +862,7 @@ int wasm_prog_new(unsigned long pages, int file)
 	err = kw_prog_size(prog, pages);
 	if (!err)
 		return prog;
-	wasm_prog_free(prog, false);
+	wasm_prog_free(prog);
 	return err;
 }
 
@@ -891,7 +926,7 @@ static int kw_prog_copy(int prog, unsigned long from)
 	if (!err)
 		return child;
 	c->dirty = c->pages;
-	wasm_prog_free(child, false);
+	wasm_prog_free(child);
 	return err;
 }
 
@@ -971,7 +1006,12 @@ static void kw_progs_rest_fn(struct work_struct *work)
 }
 static DECLARE_DELAYED_WORK(kw_progs_rest, kw_progs_rest_fn);
 
-void wasm_prog_free(int prog, bool foreign)
+void kw_prog_spoil(int prog)
+{
+	WRITE_ONCE(kw_progs[prog].spoilt, true);
+}
+
+void wasm_prog_free(int prog)
 {
 	struct kw_prog_memory *p = &kw_progs[prog];
 	unsigned long pages = wasm_prog_memory_size(prog);
@@ -981,7 +1021,8 @@ void wasm_prog_free(int prog, bool foreign)
 	atomic_long_add(pages - p->pages, &kw_progs_pages);
 	p->pages = p->old = pages;
 	p->clean = p->dirty;
-	if (foreign) {
+	if (p->spoilt) {
+		p->spoilt = false;
 		p->filled = 0;
 		memset(p->ready, 0, sizeof(p->ready));
 		p->life++;
@@ -1064,7 +1105,9 @@ int kw_prog_ready(int prog)
 			kw_yield_to_host();
 			continue;
 		}
-		if (err) {
+		if (err)
+			kw_prog_spoil(prog);
+		if (err < 0) {
 			/* Nobody knows how far it came. */
 			*ready = 0;
 			return err;

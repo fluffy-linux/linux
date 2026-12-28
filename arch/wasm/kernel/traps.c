@@ -216,8 +216,12 @@ static void do_user_fault(struct pt_regs *regs, unsigned long addr,
 	irqentry_exit_to_user_mode(regs);
 }
 
-/* Returns its clock reading if it took no interrupt, else 0. */
-static u64 do_user_interrupt(struct pt_regs *regs)
+/*
+ * Returns its clock reading if it took no interrupt, else 0. @work: with all
+ * that there is to do on the way back to user mode; else no more of it than a
+ * reschedule.
+ */
+static u64 do_user_interrupt(struct pt_regs *regs, bool work)
 {
 	u64 now = wasm_cpu_clock_get_monotonic();
 	bool yield = kw_yield_due(now);
@@ -242,7 +246,14 @@ static u64 do_user_interrupt(struct pt_regs *regs)
 	took = wasm_poll_irqs(regs);
 	/* A time sample of user code, which needs task context (prof.c). */
 	kw_prof_user_tick();
-	irqentry_exit_to_user_mode(regs);
+	if (work) {
+		irqentry_exit_to_user_mode(regs);
+	} else {
+		local_irq_enable();
+		cond_resched();
+		local_irq_disable();
+		exit_to_user_mode();
+	}
 
 	if (IS_ENABLED(CONFIG_SMP) && (yield || kw_prog_mail_due(raw_smp_processor_id())))
 		kw_yield_now();
@@ -255,12 +266,11 @@ static void kw_charge_entry(struct kw_cpu *cpu)
 	cpu->budget -= min(cpu->budget, KW_ENTRY_COST);
 }
 
-/* The slice ended: interrupts, the host's turn, a reschedule, signals; then the next slice. */
-void kw_slice_end(struct pt_regs *regs)
+static void do_slice_end(struct pt_regs *regs, bool work)
 {
 	struct kw_cpu *cpu = wasm_kw_cpu;
 	unsigned long switches = current->nvcsw + current->nivcsw;
-	u64 now = do_user_interrupt(regs);
+	u64 now = do_user_interrupt(regs, work);
 
 	/* Another task's slice may have run meanwhile: not measured across the refill. */
 	this_cpu_ptr(&kw_slice)->measuring = false;
@@ -273,8 +283,20 @@ void kw_slice_end(struct pt_regs *regs)
 	kw_slice_cut(cpu, current->nvcsw + current->nivcsw == switches ? now : 0);
 }
 
+/* The slice ended: interrupts, the host's turn, a reschedule, signals; then the next slice. */
+void kw_slice_end(struct pt_regs *regs)
+{
+	do_slice_end(regs, true);
+}
+
 #ifdef CONFIG_BINFMT_WASM
-/* What a WebAssembly program (prog.c) uses of all this: its system calls are charged to the slice too, */
+/* The same without signals and whatever else would change regs, for a WebAssembly program that is where it cannot take that (kw_prog_yield()). */
+void kw_slice_yield(struct pt_regs *regs)
+{
+	do_slice_end(regs, false);
+}
+
+/* What else such a program uses of all this: its system calls are charged to the slice too, */
 void kw_syscall_enter(struct pt_regs *regs)
 {
 	kw_charge_entry(wasm_kw_cpu);

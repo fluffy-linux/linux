@@ -18,6 +18,7 @@
 
 #include <linux/binfmts.h>
 #include <linux/cred.h>
+#include <linux/delay.h>
 #include <linux/elf.h>
 #include <linux/file.h>
 #include <linux/fs.h>
@@ -37,6 +38,7 @@
 #include <linux/timekeeping.h>
 #include <linux/uaccess.h>
 #include <asm/progs.h>
+#include <asm/tlbflush.h>
 #include <asm/wasm.h>
 #include "../../../fs/mount.h"
 
@@ -98,8 +100,9 @@ static bool kw_prog_identify(struct file *file, struct kw_prog_file *id)
  * Is @file the system's own, as root has installed it: in an image that nobody
  * can write to, and that nobody else can have mounted? (Users may mount some
  * filesystems in a namespace of their own, or with a server of their own.) Such
- * code changes nothing but its process's memory, as the linker has made it so.
- * Of other code nobody knows that.
+ * code looks at the clock wherever it could compute for long, and changes
+ * nothing but its process's memory, as the linker has made it so. Of other code
+ * nobody knows that.
  */
 bool kw_prog_installed(struct file *file)
 {
@@ -108,14 +111,23 @@ bool kw_prog_installed(struct file *file)
 	return sb_rdonly(sb) && sb->s_user_ns == &init_user_ns && !(sb->s_type->fs_flags & FS_USERNS_MOUNT);
 }
 
-/* What @file has from @pos to @end (or to where it ends before that) to the host. */
+/* The host needs several times as much memory as a file has bytes to look through it: a user's may have so many. */
+#define KW_PROG_LARGEST		SZ_64M
+
+/* What @file has from @pos to @end (or to where it ends now, if that is before) to the host. */
 int kw_prog_send(struct file *file, int number, loff_t pos, loff_t end)
 {
 	/* The most that the allocator always finds in one piece: a program must not fail to start because the memory is in many. */
 	const size_t size = PAGE_SIZE << PAGE_ALLOC_COSTLY_ORDER;
-	void *buf = kmalloc(size, GFP_KERNEL);
 	ssize_t n = -ENOMEM;
+	void *buf;
 
+	end = min(end, i_size_read(file_inode(file)));
+	if (end - pos > KW_PROG_LARGEST && !kw_prog_installed(file)) {
+		pr_info_ratelimited("%pD cannot run: a user's program can have %d MB at most\n", file, KW_PROG_LARGEST / SZ_1M);
+		return -EFBIG;
+	}
+	buf = kmalloc(size, GFP_KERNEL);
 	while (buf && (n = kernel_read(file, buf, min_t(loff_t, size, end - pos), &pos)) > 0) {
 		wasm_prog_send(number, buf, n);
 		cond_resched();
@@ -152,9 +164,11 @@ static u32 kw_prog_leb(const u8 **at, const u8 *end)
 static loff_t kw_prog_second_at(struct file *file, loff_t *first, loff_t *second)
 {
 	loff_t size = i_size_read(file_inode(file)), at = 8;
+	int sections = 0;
 	u8 b[24];
 
-	while (at < size) {
+	/* (Our linker makes some twenty.) */
+	while (at < size && ++sections <= 1000) {
 		loff_t pos = at;
 		ssize_t n = kernel_read(file, b, sizeof(b), &pos);
 		const u8 *p = b + 1, *end = b + n, *name;
@@ -175,7 +189,8 @@ static loff_t kw_prog_second_at(struct file *file, loff_t *first, loff_t *second
 		}
 		at = next;
 	}
-	pr_info_ratelimited("%pD cannot run: it has no section \"resume\" at its end: it cannot leave its stack\n", file);
+	pr_info_ratelimited("%pD cannot run: %s\n", file, at < size ? "it has too many sections" :
+			    "it has no section \"resume\" at its end: it cannot leave its stack");
 	return -ENOEXEC;
 }
 
@@ -217,12 +232,15 @@ static int kw_prog_read(struct file *file, void *buf, size_t len, unsigned long 
 /* The host has the module of @file, from before or from now on: its number for the file. wasm_prog_close() has to follow, also after an error, if there is a number. */
 static int kw_prog_module(struct file *file, int *number)
 {
+	/* (What the kernel starts itself, init above all, root has chosen.) */
+	bool user = current->mm && !kw_prog_installed(file);
+	loff_t first = 8, at = MAX_LFS_FILESIZE, second = 0, pos = 0;
+	unsigned int wait = 20;		/* us */
 	struct kw_prog_file id;
-	loff_t at, first, second, pos = 0;
 	u8 magic[4];
 	int err;
 
-	*number = wasm_prog_file(kw_prog_identify(file, &id) ? &id : NULL, file);
+	*number = wasm_prog_file(kw_prog_identify(file, &id) ? &id : NULL, user, file);
 	if (*number > 0)
 		return 0;
 	if (!*number)
@@ -230,14 +248,22 @@ static int kw_prog_module(struct file *file, int *number)
 	*number = -*number;
 	if (kernel_read(file, magic, sizeof(magic), &pos) != sizeof(magic) || memcmp(magic, "\0asm", sizeof(magic)))
 		return -ENOEXEC;
-	if (!IS_ENABLED(CONFIG_SMP))
-		return kw_prog_send(file, *number, 0, MAX_LFS_FILESIZE);
-
-	at = kw_prog_second_at(file, &first, &second);
+	if (IS_ENABLED(CONFIG_SMP))
+		at = kw_prog_second_at(file, &first, &second);
 	if (at < 0)
 		return at;
-	err = kw_prog_send(file, *number, 0, 8) ?: kw_prog_send(file, *number, first, at) ?:
-	      kw_prog_told(file, wasm_prog_sent(*number, second));
+	err = kw_prog_send(file, *number, 0, 8) ?: kw_prog_send(file, *number, first, at);
+	if (err)
+		return err;
+	while ((err = wasm_prog_sent(*number, second)) == -EBUSY) {
+		if (fatal_signal_pending(current))
+			return -EINTR;
+		/* (Its other threads tell it that they are done in its event loop.) */
+		kw_yield_to_host();
+		usleep_range(wait, 2 * wait);
+		wait = min(2 * wait, 1000);
+	}
+	kw_prog_told(file, err);
 	/* (What can be written to could be something else later.) */
 	if (!err && !sb_rdonly(file_inode(file)->i_sb))
 		err = kw_prog_second(*number, file);
@@ -360,12 +386,8 @@ static long kw_prog_instance_fd(int fd, unsigned long memory, long table)
 	if (table != -1)
 		return -EINVAL;
 	ret = kw_prog_open(fd_file(f), &im);
-	if (!ret) {
-		/* (Before: even an instance that fails can have changed the table.) */
-		if (!kw_prog_installed(im.file))
-			WRITE_ONCE(current->mm->context.prog_foreign, true);
+	if (!ret)
 		ret = kw_prog_told(im.file, wasm_prog_instance(kw_prog(current->mm), im.number, memory, -1, im.functions));
-	}
 	kw_prog_close(&im);
 	return ret;
 }
@@ -480,7 +502,6 @@ int kw_prog_dup(struct mm_struct *oldmm, struct mm_struct *mm)
 	if (prog < 0)
 		return prog;
 	mm->context.prog = prog;
-	mm->context.prog_foreign = READ_ONCE(oldmm->context.prog_foreign);
 	kw_prog_count(mm, mm->brk);
 	return 0;
 }
@@ -489,7 +510,7 @@ void kw_prog_exit_mm(struct mm_struct *mm)
 {
 	if (!kw_prog(mm))
 		return;
-	wasm_prog_free(kw_prog(mm), mm->context.prog_foreign);
+	wasm_prog_free(kw_prog(mm));
 	mm->context.prog = 0;
 	kw_prog_count(mm, -mm->brk);
 }
@@ -678,7 +699,6 @@ static int load_wasm_binary(struct linux_binprm *bprm)
 		goto out;
 	/* From here on it goes with the mm, whatever happens. */
 	bprm->mm->context.prog = prog;
-	bprm->mm->context.prog_foreign = !kw_prog_installed(program.file) || (interpreter && !kw_prog_installed(interpreter));
 	kw_prog_extend(bprm->mm, size);
 
 	/* Places in the table: none has number 0, which is NULL. */

@@ -45,6 +45,7 @@ LDFLAGS_vmlinux += --export=wasm_host_irqs --export=linux_banner
 LDFLAGS_vmlinux += --export=_end --export=kw_prof
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_syscall
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_poll
+LDFLAGS_vmlinux += --export-if-defined=kw_prog_yield
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_fault
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_registers
 LDFLAGS_vmlinux += --export-if-defined=kw_prog_cpus
